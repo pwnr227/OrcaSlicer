@@ -787,6 +787,13 @@ void ArrangeJob::process(Ctl &ctl)
     update_arrange_items(m_selected, m_unselected, m_plater->config(), params);
 
     Points      bedpts = get_shrink_bedpts(m_plater->config(),params);
+    // Orca: a plate with its own printer is arranged on that printer's bed.
+    if (only_on_partplate)
+        if (const std::optional<PlateBed>& plate_bed = partplate_list.get_curr_plate()->override_bed()) {
+            DynamicPrintConfig plate_bed_config;
+            plate_bed_config.set_key_value("printable_area", new ConfigOptionPoints(plate_bed->shape));
+            bedpts = get_shrink_bedpts(&plate_bed_config, params);
+        }
 
     // Keep the parts on IDEX/IQEX plates in their primary zones; see ImexArranger.
     const ImexArranger imex(m_imex, params, bedpts);

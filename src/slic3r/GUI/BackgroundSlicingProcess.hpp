@@ -294,6 +294,11 @@ private:
 
 	//BBS: partplate related
 	GUI::PartPlate* m_current_plate;
+	// Orca: why the current plate's own printer / process presets could not be applied by the last
+	// apply(); validate() reports it. Empty when they applied or the plate has none.
+	std::string     m_plate_preset_error;
+	// Orca: whether the printer the current plate is sliced for is a BBL printer.
+	bool            current_printer_is_bbl() const;
 	PrinterTechnology m_printer_tech = ptUnknown;
 	bool m_internal_cancelled = false;
 

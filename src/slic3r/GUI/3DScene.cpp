@@ -1471,7 +1471,9 @@ bool GLVolumeCollection::check_outside_state(const BuildVolume &build_volume, Mo
 
     GUI::PartPlate* curr_plate = GUI::wxGetApp().plater()->get_partplate_list().get_selected_plate();
     const Pointfs& pp_bed_shape = curr_plate->get_shape();
-    BuildVolume plate_build_volume(pp_bed_shape, build_volume.printable_height(), build_volume.extruder_areas(), build_volume.extruder_heights());
+    // Orca: a plate with its own printer has that printer's height.
+    const double plate_height = curr_plate->has_printer_override() ? curr_plate->get_printable_height() : build_volume.printable_height();
+    BuildVolume plate_build_volume(pp_bed_shape, plate_height, build_volume.extruder_areas(), build_volume.extruder_heights());
     const std::vector<BoundingBoxf3>& exclude_areas = curr_plate->get_exclude_areas();
 
     const DynamicPrintConfig *plater_config = GUI::wxGetApp().plater()->config();

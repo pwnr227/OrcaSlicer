@@ -3,6 +3,9 @@
 #include "GUI.hpp"
 #include "MainFrame.hpp"
 #include "format.hpp"
+#include "PartPlate.hpp"
+#include "libslic3r/PlatePresetOverride.hpp"
+#include "libslic3r/PresetBundle.hpp"
 
 #include <cstddef>
 #include <exception>
@@ -224,7 +227,7 @@ void BackgroundSlicingProcess::process_fff()
 {
     assert(m_print == m_fff_print);
     PresetBundle& preset_bundle   = *GUI::wxGetApp().preset_bundle;
-    m_fff_print->is_BBL_printer() = preset_bundle.is_bbl_vendor();
+    m_fff_print->is_BBL_printer() = current_printer_is_bbl();
     // BBS: add the logic to process from an existed gcode file
     if (m_print->finished()) {
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: skip slicing, to process previous gcode file") % __LINE__;
@@ -740,8 +743,22 @@ StringObjectException BackgroundSlicingProcess::validate(std::vector<StringObjec
     assert(m_print != nullptr);
     assert(m_print == m_fff_print);
 
-    m_fff_print->is_BBL_printer() = GUI::wxGetApp().preset_bundle->is_bbl_vendor();
+    if (!m_plate_preset_error.empty()) {
+        StringObjectException err;
+        err.string = m_plate_preset_error;
+        return err;
+    }
+    m_fff_print->is_BBL_printer() = current_printer_is_bbl();
     return m_print->validate(warnings, collison_polygons, height_polygons);
+}
+
+bool BackgroundSlicingProcess::current_printer_is_bbl() const
+{
+    PresetBundle &bundle = *GUI::wxGetApp().preset_bundle;
+    if (m_current_plate != nullptr && m_current_plate->has_printer_override() && m_plate_preset_error.empty())
+        if (const Preset *printer = find_plate_printer_preset(bundle, m_current_plate->preset_override().printer))
+            return is_bbl_printer_model(bundle, printer->config.opt_string("printer_model"));
+    return bundle.is_bbl_vendor();
 }
 
 // Apply config over the print. Returns false, if the new config values caused any of the already
@@ -750,8 +767,13 @@ Print::ApplyStatus BackgroundSlicingProcess::apply(const Model& model, const Dyn
 {
     assert(m_print != nullptr);
     assert(config.opt_enum<PrinterTechnology>("printer_technology") == m_print->technology());
-    // TODO: add partplate config
     DynamicPrintConfig new_config = config;
+    // Orca: a plate with its own printer / process presets is sliced with them.
+    m_plate_preset_error.clear();
+    if (const PlatePresetOverride &preset_override = m_current_plate->preset_override(); !preset_override.empty()) {
+        const PlatePresetOverrideStatus status = apply_plate_preset_override(*GUI::wxGetApp().preset_bundle, preset_override, new_config);
+        m_plate_preset_error = plate_preset_override_error(status, preset_override);
+    }
     new_config.apply(*m_current_plate->config());
     Print::ApplyStatus invalidated = m_print->apply(model, new_config);
 

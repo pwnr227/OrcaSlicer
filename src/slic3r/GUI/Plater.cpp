@@ -11239,7 +11239,8 @@ void Plater::priv::update_print_volume_state()
 {
     //BBS: use the plate's bounding box instead of the bed's
     PartPlate* pp = partplate_list.get_curr_plate();
-    BuildVolume build_volume(pp->get_shape(), this->bed.build_volume().printable_height(), this->bed.build_volume().extruder_areas(), this->bed.build_volume().extruder_heights());
+    const double height = pp->has_printer_override() ? pp->get_printable_height() : this->bed.build_volume().printable_height();
+    BuildVolume build_volume(pp->get_shape(), height, this->bed.build_volume().extruder_areas(), this->bed.build_volume().extruder_heights());
     this->model.update_print_volume_state(build_volume);
 }
 
@@ -23231,9 +23232,23 @@ void Plater::open_platesettings_dialog(wxCommandEvent& evt) {
     }
 
     dlg.sync_spiral_mode(curr_plate->get_spiral_vase_mode(), !curr_plate->has_spiral_mode_config());
+    dlg.sync_preset_override(curr_plate->preset_override());
 
     dlg.Bind(EVT_SET_BED_TYPE_CONFIRM, [this, plate_index, &dlg](wxCommandEvent& e) {
         PartPlate* curr_plate = p->partplate_list.get_curr_plate();
+
+        // Orca: the plate's own printer / process presets. A new printer resizes the plate, and the
+        // plate grid when the plate's bed no longer fits it, moving the objects with their plates.
+        const PlatePresetOverride preset_override = dlg.get_preset_override();
+        if (preset_override != curr_plate->preset_override()) {
+            take_snapshot("Change plate printer");
+            curr_plate->set_preset_override(preset_override);
+            p->partplate_list.refresh_plate_beds();
+            p->view3D->plates_count_changed();
+            p->update_print_volume_state();
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": plate %1% printer \"%2%\", process \"%3%\"") % plate_index % preset_override.printer % preset_override.process;
+        }
+
         BedType old_bed_type = curr_plate->get_bed_type();
         auto bt_sel = dlg.get_bed_type_choice();
         if (old_bed_type != bt_sel) {

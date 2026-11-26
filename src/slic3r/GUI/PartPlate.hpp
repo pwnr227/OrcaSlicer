@@ -47,6 +47,7 @@
 #include "3DBed.hpp"
 #include "MeshUtils.hpp"
 #include "libslic3r/ParameterUtils.hpp"
+#include "libslic3r/PlatePresetOverride.hpp"
 
 class GLUquadric;
 typedef class GLUquadric GLUquadricObject;
@@ -103,6 +104,25 @@ struct WipeTowerRelocation
 {
     bool moved            = false; // re-placed, not just snapped onto the bound it was dropped past
     bool overlaps_objects = false; // no spot on the plate was clear of the objects, so it sits on one
+};
+
+// Orca: the bed of a plate that uses its own printer preset (see libslic3r/PlatePresetOverride.hpp),
+// in that printer's bed coordinates. Plates without a printer of their own use the project's bed.
+struct PlateBed
+{
+    Pointfs              shape;
+    Pointfs              exclude_areas;
+    std::vector<Pointfs> extruder_areas;
+    std::vector<double>  extruder_heights;
+    double               printable_height { 0. };
+    int                  width { 0 };
+    int                  depth { 0 };
+    float                height_to_lid { 0.f };
+    float                height_to_rod { 0.f };
+    // Bounding box of `shape`, used to size the plate grid.
+    BoundingBoxf         extents;
+
+    static PlateBed from_printer_config(const DynamicPrintConfig &printer_config);
 };
 
 class PartPlate : public ObjectBase
@@ -210,6 +230,12 @@ private:
 
     // BBS
     DynamicPrintConfig m_config;
+
+    // Orca: the printer / process presets this plate uses instead of the project's, and the bed
+    // of that printer (resolved by PartPlateList::refresh_plate_beds(); empty without a printer
+    // override, or when the printer preset cannot be resolved).
+    PlatePresetOverride     m_preset_override;
+    std::optional<PlateBed> m_override_bed;
 
     // SoftFever
     // part plate name
@@ -339,6 +365,15 @@ public:
     void reset_skirt_start_angle();
 
     DynamicPrintConfig* config() { return &m_config; }
+
+    // Orca: per-plate printer / process presets. Changing them invalidates the slice result;
+    // the caller refreshes the plate layout with PartPlateList::refresh_plate_beds().
+    const PlatePresetOverride& preset_override() const { return m_preset_override; }
+    void set_preset_override(const PlatePresetOverride& preset_override);
+    bool has_printer_override() const { return !m_preset_override.printer.empty(); }
+    // The bed of the plate's own printer, when it has one that resolves.
+    const std::optional<PlateBed>& override_bed() const { return m_override_bed; }
+    double get_printable_height() const { return m_height; }
 
     // set print sequence per plate
     //bool print_seq_same_global = true;
@@ -743,7 +778,7 @@ public:
         std::vector<std::pair<int, int>>	objects_and_instances;
         std::vector<std::pair<int, int>>	instances_outside;
 
-        ar(m_plate_index, m_name, m_print_index, m_origin, m_width, m_depth, m_height, m_locked, m_selected, m_ready_for_slice, m_slice_result_valid, m_apply_invalid, m_printable, m_tmp_gcode_path, objects_and_instances, instances_outside, m_config);
+        ar(m_plate_index, m_name, m_print_index, m_origin, m_width, m_depth, m_height, m_locked, m_selected, m_ready_for_slice, m_slice_result_valid, m_apply_invalid, m_printable, m_tmp_gcode_path, objects_and_instances, instances_outside, m_config, m_preset_override.printer, m_preset_override.process);
 
         for (std::vector<std::pair<int, int>>::iterator it = objects_and_instances.begin(); it != objects_and_instances.end(); ++it)
             obj_to_instance_set.insert(std::pair(it->first, it->second));
@@ -763,7 +798,7 @@ public:
         for (std::set<std::pair<int, int>>::iterator it = obj_to_instance_set.begin(); it != obj_to_instance_set.end(); ++it)
             objects_and_instances.emplace_back(it->first, it->second);
 
-        ar(m_plate_index, m_name, m_print_index, m_origin, m_width, m_depth, m_height, m_locked, m_selected, m_ready_for_slice, m_slice_result_valid, m_apply_invalid, m_printable, m_tmp_gcode_path, objects_and_instances, instances_outside, m_config);
+        ar(m_plate_index, m_name, m_print_index, m_origin, m_width, m_depth, m_height, m_locked, m_selected, m_ready_for_slice, m_slice_result_valid, m_apply_invalid, m_printable, m_tmp_gcode_path, objects_and_instances, instances_outside, m_config, m_preset_override.printer, m_preset_override.process);
     }
     /*template<class Archive> void serialize(Archive& ar)
     {
@@ -852,6 +887,15 @@ class PartPlateList : public ObjectBase
     Vec3d compute_origin_for_unprintable();
     //compute shape position
     Vec2d compute_shape_position(int index, int cols);
+
+    // Orca: grid cell size when some plate has its own printer: the extents of every bed on the
+    // grid, so differently sized beds never overlap. 0 when every plate uses the project's bed.
+    double m_cell_width { 0. };
+    double m_cell_depth { 0. };
+    // Moves / resizes a plate to `origin` with its own bed size, or the project's.
+    void place_plate(PartPlate* plate, Vec3d origin, bool with_instance_move, bool do_clear = true);
+    // Sets a plate's shape at `position` from its own bed, or the project's.
+    void shape_plate(PartPlate* plate, const Vec2d& position);
     //generate icon textures
     void generate_icon_textures();
     void release_icon_textures();
@@ -934,6 +978,14 @@ public:
 
     // Pantheon: update plates after moving plate to the front
     void update_plates();
+
+    // Orca: re-resolves the printer of every plate that has its own (see PartPlate::set_preset_override()),
+    // resizes the plate grid to fit all beds and re-applies the plate shapes. Call after a plate's
+    // presets change, after presets are loaded or edited, and after a project is loaded.
+    // move_instances moves the objects with their plates; a loaded project's objects are already
+    // where the layout puts them.
+    void refresh_plate_beds(bool move_instances = true);
+    bool has_plate_printer_overrides() const;
     void invalidate_exclusion_volume_previews();
     void render_exclusion_volume_intersections(const Transform3d &view_matrix, const Transform3d &projection_matrix);
 

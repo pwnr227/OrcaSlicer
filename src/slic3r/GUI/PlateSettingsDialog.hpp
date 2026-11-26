@@ -18,6 +18,8 @@
 #include <wx/string.h>
 #include <wx/toplevel.h>
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/PlatePresetOverride.hpp"
+#include <string>
 #include <utility>
 #include "slic3r/GUI/Widgets/TextInput.hpp"
 #include <wx/colour.h>
@@ -172,9 +174,17 @@ public:
         return false;
     }
 
+    // Orca: the printer / process presets the plate uses instead of the project's.
+    void sync_preset_override(const PlatePresetOverride& preset_override);
+    PlatePresetOverride get_preset_override() const;
+
 protected:
     void add_layers();
     void delete_layers();
+    // Lists the process presets compatible with the chosen printer and selects `selected`. With
+    // keep_unlisted, a `selected` that is not compatible is listed too rather than dropped.
+    void update_process_choices(const std::string& selected, bool keep_unlisted);
+    std::string selected_name(const ComboBox* choice, const std::vector<std::string>& names) const;
 
 protected:
     ComboBox* m_bed_type_choice { nullptr };
@@ -185,6 +195,11 @@ protected:
     DragCanvas* m_drag_canvas;
     OtherLayersSeqPanel* m_other_layers_seq_panel;
     TextInput *m_ti_plate_name;
+    ComboBox* m_printer_choice { nullptr };
+    ComboBox* m_process_choice { nullptr };
+    // Preset names behind the choices; the first entry, empty, stands for the project's preset.
+    std::vector<std::string> m_printer_names;
+    std::vector<std::string> m_process_names;
 };
 
 class PlateNameEditDialog : public DPIDialog

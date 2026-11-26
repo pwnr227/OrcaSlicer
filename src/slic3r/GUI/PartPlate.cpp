@@ -1920,6 +1920,10 @@ void PartPlate::render_logo_texture(GLTexture &logo_texture, GLModel& logo_buffe
 
 void PartPlate::render_logo(bool bottom, bool render_cali)
 {
+	// Orca: the logo and bed-type textures belong to the project's printer, not to this plate's own.
+	if (has_printer_override())
+		return;
+
 	if (!m_partplate_list->render_bedtype_logo) {
 		// render third-party printer texture logo
 		if (!m_partplate_list->load_logo_texture())
@@ -2730,14 +2734,18 @@ void PartPlate::render_icons(bool bottom, bool only_name, int hover_id)
             }
 
 			if (m_partplate_list->render_plate_settings) {
-				bool has_plate_settings = get_bed_type() != BedType::btDefault || get_print_seq() != PrintSequence::ByDefault || !get_first_layer_print_sequence().empty() || !get_other_layers_print_sequence().empty() || has_spiral_mode_config();
+				bool has_plate_settings = get_bed_type() != BedType::btDefault || get_print_seq() != PrintSequence::ByDefault || !get_first_layer_print_sequence().empty() || !get_other_layers_print_sequence().empty() || has_spiral_mode_config() || !m_preset_override.empty();
                 if (hover_id == 5) {
                     if (!has_plate_settings)
                         render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_hovered_texture);
                     else
                         render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_changed_hovered_texture);
 
-                    set_hover_tooltip(_u8L("Customize current plate"));
+                    if (has_printer_override())
+                        // TRN Tooltip of the plate settings icon. %1% is the printer preset the plate uses.
+                        set_hover_tooltip(format(_u8L("Customize current plate (printer: %1%)"), m_preset_override.printer));
+                    else
+                        set_hover_tooltip(_u8L("Customize current plate"));
                 } else {
                     if (!has_plate_settings)
                         render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_texture);
@@ -4385,6 +4393,38 @@ void PartPlate::sync_plate_name_to_print()
         update_slice_result_valid_state(false);
     }
     m_print->set_plate_name(m_name);
+}
+
+PlateBed PlateBed::from_printer_config(const DynamicPrintConfig& printer_config)
+{
+    PlateBed bed;
+    if (const auto* area = printer_config.option<ConfigOptionPoints>("printable_area"))
+        bed.shape = make_counter_clockwise(area->values);
+    if (const auto* exclude = printer_config.option<ConfigOptionPoints>("bed_exclude_area"))
+        bed.exclude_areas = exclude->values;
+    if (const auto* areas = printer_config.option<ConfigOptionPointsGroups>("extruder_printable_area"))
+        bed.extruder_areas = areas->values;
+    if (const auto* heights = printer_config.option<ConfigOptionFloatsNullable>("extruder_printable_height"))
+        bed.extruder_heights = heights->values;
+    if (const auto* height = printer_config.option<ConfigOptionFloat>("printable_height"))
+        bed.printable_height = height->value;
+    if (const auto* lid = printer_config.option<ConfigOptionFloat>("extruder_clearance_height_to_lid"))
+        bed.height_to_lid = float(lid->value);
+    if (const auto* rod = printer_config.option<ConfigOptionFloat>("extruder_clearance_height_to_rod"))
+        bed.height_to_rod = float(rod->value);
+    if (!bed.shape.empty())
+        bed.extents = get_extents(bed.shape);
+    bed.width = int(bed.extents.size().x());
+    bed.depth = int(bed.extents.size().y());
+    return bed;
+}
+
+void PartPlate::set_preset_override(const PlatePresetOverride& preset_override)
+{
+    if (m_preset_override == preset_override)
+        return;
+    m_preset_override = preset_override;
+    update_slice_result_valid_state(false);
 }
 
 void PartPlate::set_plate_name(const std::string& name) 
@@ -6551,7 +6591,7 @@ void PartPlateList::reinit()
 
 	//reset plate 0's position
 	Vec2d pos = compute_shape_position(0, m_plate_cols);
-	m_plate_list[0]->set_shape(m_shape, m_exclude_areas, m_extruder_areas, m_extruder_heights, pos, m_height_to_lid, m_height_to_rod);
+	shape_plate(m_plate_list[0], pos);
 	//reset unprintable plate's position
 	Vec3d origin2 = compute_origin_for_unprintable();
 	unprintable_plate.set_pos_and_size(origin2, m_plate_width, m_plate_depth, m_plate_height, false);
@@ -6642,7 +6682,7 @@ int PartPlateList::create_plate(bool adjust_position)
 
 	plate->set_index(new_index);
 	Vec2d pos = compute_shape_position(new_index, cols);
-	plate->set_shape(m_shape, m_exclude_areas, m_extruder_areas, m_extruder_heights, pos, m_height_to_lid, m_height_to_rod);
+	shape_plate(plate, pos);
 	m_plate_list.emplace_back(plate);
 	update_plate_cols();
 	if (old_cols != cols)
@@ -6704,6 +6744,12 @@ int PartPlateList::duplicate_plate(int index)
     PartPlate* new_plate = NULL;
     old_plate = get_plate(index);
     new_plate = get_plate(new_plate_index);
+
+    // Orca: the copy prints on the same printer as the original.
+    if (!old_plate->preset_override().empty()) {
+        new_plate->set_preset_override(old_plate->preset_override());
+        refresh_plate_beds();
+    }
 
     // get the offset between plate centers
     Vec3d plate_to_plate_offset = new_plate->m_origin - old_plate->m_origin;
@@ -6819,7 +6865,7 @@ int PartPlateList::delete_plate(int index)
 	//move this plate's instance to the end
 	Vec3d current_origin;
 	current_origin = compute_origin_for_unprintable();
-	plate->set_pos_and_size(current_origin, m_plate_width, m_plate_depth, m_plate_height, true);
+	place_plate(plate, current_origin, true);
 
 	//update the plates after it
 	for (unsigned int i = index; i < (unsigned int)m_plate_list.size(); ++i)
@@ -6829,11 +6875,11 @@ int PartPlateList::delete_plate(int index)
 
 		plate->set_index(i);
 		Vec3d origin = compute_origin(i, m_plate_cols);
-		plate->set_pos_and_size(origin, m_plate_width, m_plate_depth, m_plate_height, true);
+		place_plate(plate, origin, true);
 
 		//update render shapes
 		Vec2d pos = compute_shape_position(i, m_plate_cols);
-		plate->set_shape(m_shape, m_exclude_areas, m_extruder_areas, m_extruder_heights, pos, m_height_to_lid, m_height_to_rod);
+		shape_plate(plate, pos);
 	}
 
 	//update current_plate if delete current
@@ -7081,7 +7127,7 @@ double PartPlateList::plate_stride_x()
 	//const auto plate_shape = Slic3r::Polygon::new_scale(m_shape);
 	//double plate_width = plate_shape.bounding_box().size().x();
 	//return unscaled<double>((1. + LOGICAL_PART_PLATE_GAP) * plate_width);
-	return m_plate_width * (1. + LOGICAL_PART_PLATE_GAP);
+	return std::max<double>(m_plate_width, m_cell_width) * (1. + LOGICAL_PART_PLATE_GAP);
 }
 
 double PartPlateList::plate_stride_y()
@@ -7089,7 +7135,74 @@ double PartPlateList::plate_stride_y()
 	//const auto plate_shape = Slic3r::Polygon::new_scale(m_shape);
 	//double plate_depth = plate_shape.bounding_box().size().y();
 	//return unscaled<double>((1. + LOGICAL_PART_PLATE_GAP) * plate_depth);
-	return m_plate_depth * (1. + LOGICAL_PART_PLATE_GAP);
+	return std::max<double>(m_plate_depth, m_cell_depth) * (1. + LOGICAL_PART_PLATE_GAP);
+}
+
+void PartPlateList::place_plate(PartPlate* plate, Vec3d origin, bool with_instance_move, bool do_clear)
+{
+	if (const std::optional<PlateBed>& bed = plate->override_bed())
+		plate->set_pos_and_size(origin, bed->width, bed->depth, bed->printable_height, with_instance_move, do_clear);
+	else
+		plate->set_pos_and_size(origin, m_plate_width, m_plate_depth, m_plate_height, with_instance_move, do_clear);
+}
+
+void PartPlateList::shape_plate(PartPlate* plate, const Vec2d& position)
+{
+	if (const std::optional<PlateBed>& bed = plate->override_bed())
+		plate->set_shape(bed->shape, bed->exclude_areas, bed->extruder_areas, bed->extruder_heights, position, bed->height_to_lid, bed->height_to_rod);
+	else
+		plate->set_shape(m_shape, m_exclude_areas, m_extruder_areas, m_extruder_heights, position, m_height_to_lid, m_height_to_rod);
+}
+
+bool PartPlateList::has_plate_printer_overrides() const
+{
+	return std::any_of(m_plate_list.begin(), m_plate_list.end(), [](const PartPlate* plate) { return plate->has_printer_override(); });
+}
+
+void PartPlateList::refresh_plate_beds(bool move_instances)
+{
+	// The printer presets live in the GUI's preset bundle; the CLI has none and keeps the project's bed.
+	const PresetBundle* bundle = m_plater != nullptr ? wxGetApp().preset_bundle : nullptr;
+	if (bundle == nullptr && has_plate_printer_overrides())
+		BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << ": plates name their own printer presets, which are applied only in the GUI";
+	BoundingBoxf extents = m_shape.empty() ? BoundingBoxf() : get_extents(m_shape);
+	bool any_override = false;
+	for (PartPlate* plate : m_plate_list) {
+		plate->m_override_bed.reset();
+		if (bundle == nullptr || !plate->has_printer_override())
+			continue;
+		if (const Preset* printer = find_plate_printer_preset(*bundle, plate->preset_override().printer)) {
+			PlateBed bed = PlateBed::from_printer_config(printer->config);
+			if (bed.shape.size() < 3 || bed.width <= 0 || bed.depth <= 0)
+				continue;
+			extents.merge(bed.extents);
+			plate->m_override_bed = std::move(bed);
+			any_override = true;
+		}
+	}
+
+	// Without overrides the grid keeps the project's plate size, exactly as before.
+	const double cell_width = any_override ? extents.size().x() : 0.;
+	const double cell_depth = any_override ? extents.size().y() : 0.;
+	const bool   grid_changed = cell_width != m_cell_width || cell_depth != m_cell_depth;
+	m_cell_width = cell_width;
+	m_cell_depth = cell_depth;
+
+	// Move the plates, with their objects, to their new place and size.
+	for (unsigned int i = 0; i < (unsigned int)m_plate_list.size(); ++i)
+		place_plate(m_plate_list[i], compute_origin(i, m_plate_cols), move_instances, false);
+	if (grid_changed) {
+		Vec3d origin = compute_origin_for_unprintable();
+		unprintable_plate.set_pos_and_size(origin, m_plate_width, m_plate_depth, m_plate_height, move_instances);
+	}
+	for (unsigned int i = 0; i < (unsigned int)m_plate_list.size(); ++i)
+		shape_plate(m_plate_list[i], compute_shape_position(i, m_plate_cols));
+	calc_bounding_boxes();
+
+	if (m_plater != nullptr && grid_changed) {
+		Vec2d bed_position = compute_shape_position(m_current_plate, m_plate_cols);
+		m_plater->set_bed_position(bed_position);
+	}
 }
 
 //get the plate counts, not including the invalid plate
@@ -7128,7 +7241,7 @@ void PartPlateList::update_all_plates_pos_and_size(bool adjust_position, bool wi
 
 		//compute origin1 for PartPlate
 		origin1 = compute_origin(i, m_plate_cols);
-		plate->set_pos_and_size(origin1, m_plate_width, m_plate_depth, m_plate_height, adjust_position, do_clear);
+		place_plate(plate, origin1, adjust_position, do_clear);
 
 		// set default wipe pos when switch plate
         if (switch_plate_type && m_plater/* && plate->get_used_extruders().size() <= 0*/) {
@@ -7191,12 +7304,12 @@ int PartPlateList::move_plate_to_index(int old_index, int new_index)
 		m_plate_list[i]->set_index(i);
 
 		origin = compute_origin(i, m_plate_cols);
-		m_plate_list[i]->set_pos_and_size(origin, m_plate_width, m_plate_depth, m_plate_height, true);
+		place_plate(m_plate_list[i], origin, true);
 	}
 	origin = compute_origin(new_index, m_plate_cols);
 	m_plate_list[new_index] = plate;
 	plate->set_index(new_index);
-	plate->set_pos_and_size(origin, m_plate_width, m_plate_depth, m_plate_height, true);
+	place_plate(plate, origin, true);
 
 	//update the new plate index
 	m_current_plate = new_index;
@@ -8188,7 +8301,7 @@ bool PartPlateList::set_shapes(const Pointfs              &shape,
 		Vec2d pos;
 
 		pos = compute_shape_position(i, m_plate_cols);
-		plate->set_shape(shape, exclude_areas, extruder_areas, extruder_heights, pos, height_to_lid, height_to_rod);
+		shape_plate(plate, pos);
 	}
 	is_load_bedtype_textures = false; //reload textures
     is_load_extruder_only_area_textures = false; // reload textures
@@ -8197,6 +8310,10 @@ bool PartPlateList::set_shapes(const Pointfs              &shape,
 	calc_bounding_boxes();
 
 	update_logo_texture_filename(texture_filename);
+
+	// Orca: the grid fits every plate's bed, the project's one included, so it follows its changes.
+	if (m_cell_width > 0. || has_plate_printer_overrides())
+		refresh_plate_beds();
 
 	return true;
 }
@@ -8371,6 +8488,9 @@ int PartPlateList::rebuild_plates_after_deserialize(std::vector<bool>& previous_
         partplate->printer_technology = this->printer_technology;
     }
 	update_plate_cols();
+	// Orca: the restored plates carry their presets but not their printers' beds; the restored
+	// objects are already where those beds put them.
+	refresh_plate_beds(false);
 	update_all_plates_pos_and_size(false, false, false, false);
 	set_shapes(m_shape, m_exclude_areas, m_wrapping_exclude_areas, m_extruder_areas, m_extruder_heights, m_logo_texture_filename, m_height_to_lid, m_height_to_rod);
 	for (unsigned int i = 0; i < (unsigned int)m_plate_list.size(); ++i)
@@ -8528,6 +8648,8 @@ int PartPlateList::store_to_3mf_structure(PlateDataPtrs& plate_data_list, bool w
 		plate_data_item->locked = m_plate_list[i]->m_locked;
 		plate_data_item->plate_index = m_plate_list[i]->m_plate_index;
 		plate_data_item->plate_name  = m_plate_list[i]->get_plate_name();
+		plate_data_item->printer_preset_override = m_plate_list[i]->preset_override().printer;
+		plate_data_item->process_preset_override = m_plate_list[i]->preset_override().process;
 		BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": plate %1% before load, width %2%, height %3%, size %4%!")
 			%(i+1) %m_plate_list[i]->thumbnail_data.width %m_plate_list[i]->thumbnail_data.height %m_plate_list[i]->thumbnail_data.pixels.size();
 		plate_data_item->plate_thumbnail.load_from(m_plate_list[i]->thumbnail_data);
@@ -8646,6 +8768,7 @@ int PartPlateList::load_from_3mf_structure(PlateDataPtrs& plate_data_list, int f
 		m_plate_list[index]->m_locked = plate_data_list[i]->locked;
 		m_plate_list[index]->config()->apply(plate_data_list[i]->config);
 		m_plate_list[index]->set_plate_name(plate_data_list[i]->plate_name);
+		m_plate_list[index]->m_preset_override = { plate_data_list[i]->printer_preset_override, plate_data_list[i]->process_preset_override };
 		if (plate_data_list[i]->plate_index != index)
 		{
 			BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(":plate index %1% seems invalid, skip it")% plate_data_list[i]->plate_index;
@@ -8781,6 +8904,9 @@ int PartPlateList::load_from_3mf_structure(PlateDataPtrs& plate_data_list, int f
 		}
 
 	}
+	// Orca: lay the plates out for their own printers before the objects, saved where that layout
+	// put them, are assigned to the plates.
+	refresh_plate_beds(false);
 	print();
 	ret = reload_all_objects();
 	print();
@@ -8804,7 +8930,7 @@ int PartPlateList::load_gcode_files()
 			//BoundingBoxf3   print_volume = m_plate_list[i]->get_bounding_box(false);
 			//print_volume.max(2) = this->m_plate_height;
 			//print_volume.min(2) = -1e10;
-			m_model->update_print_volume_state({m_plate_list[i]->get_shape(), this->m_plate_height, m_plate_list[i]->get_extruder_areas(), m_plate_list[i]->get_extruder_heights() });
+			m_model->update_print_volume_state({m_plate_list[i]->get_shape(), m_plate_list[i]->get_printable_height(), m_plate_list[i]->get_extruder_areas(), m_plate_list[i]->get_extruder_heights() });
 
 			if (!m_plate_list[i]->load_gcode_from_file(m_plate_list[i]->m_gcode_path_from_3mf))
 				ret ++;

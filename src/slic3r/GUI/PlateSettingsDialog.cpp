@@ -17,6 +17,7 @@
 #include <wx/panel.h>
 #include "slic3r/GUI/wxExtensions.hpp"
 #include <vector>
+#include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/GUI_Utils.hpp"
 #include <wx/sizer.h>
@@ -26,6 +27,8 @@
 #include "libslic3r/FilamentMixer.hpp"
 #include "slic3r/GUI/Widgets/StateColor.hpp"
 #include "libslic3r/ParameterUtils.hpp"
+#include "libslic3r/Preset.hpp"
+#include "libslic3r/PresetBundle.hpp"
 #include <cstddef>
 
 namespace Slic3r { namespace GUI {
@@ -409,6 +412,41 @@ PlateSettingsDialog::PlateSettingsDialog(wxWindow* parent, const wxString& title
     top_sizer->Add(plate_name_txt, 0, wxALIGN_CENTER_VERTICAL | wxALIGN_LEFT | wxTOP | wxBOTTOM, FromDIP(5));
     top_sizer->Add(m_ti_plate_name, 0, wxALIGN_CENTER_VERTICAL | wxALIGN_RIGHT | wxTOP | wxBOTTOM, FromDIP(5));
 
+    // Orca: the printer and process this plate is sliced with. Only printers with as many extruders
+    // as the project's printer are offered, as the filaments are shared with the other plates.
+    {
+        const PresetBundle& bundle = *wxGetApp().preset_bundle;
+        const auto* project_nozzles = bundle.printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter");
+        const size_t project_extruders = project_nozzles ? project_nozzles->size() : 1;
+
+        m_printer_choice = new ComboBox(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(FromDIP(240), -1), 0, NULL, wxCB_READONLY);
+        m_printer_choice->Append(_L("Same as project printer"));
+        m_printer_names.emplace_back();
+        for (const Preset& printer : bundle.printers) {
+            const auto* nozzles = printer.config.option<ConfigOptionFloats>("nozzle_diameter");
+            if (!printer.is_visible || printer.printer_technology() != ptFFF || (nozzles ? nozzles->size() : 1) != project_extruders)
+                continue;
+            m_printer_choice->Append(from_u8(printer.name));
+            m_printer_names.push_back(printer.name);
+        }
+        m_printer_choice->SetSelection(0);
+        m_printer_choice->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent&) { update_process_choices(selected_name(m_process_choice, m_process_names), false); });
+
+        auto printer_txt = new wxStaticText(this, wxID_ANY, _L("Printer"));
+        printer_txt->SetFont(Label::Body_14);
+        printer_txt->SetToolTip(_L("Slice this plate for another printer. The plate takes that printer's bed shape and size, and is sliced with its settings."));
+        top_sizer->Add(printer_txt, 0, wxALIGN_CENTER_VERTICAL | wxALIGN_LEFT | wxTOP | wxBOTTOM, FromDIP(5));
+        top_sizer->Add(m_printer_choice, 0, wxALIGN_CENTER_VERTICAL | wxALIGN_RIGHT | wxTOP | wxBOTTOM, FromDIP(5));
+
+        m_process_choice = new ComboBox(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(FromDIP(240), -1), 0, NULL, wxCB_READONLY);
+        update_process_choices({}, false);
+        auto process_txt = new wxStaticText(this, wxID_ANY, _L("Process"));
+        process_txt->SetFont(Label::Body_14);
+        process_txt->SetToolTip(_L("Slice this plate with another process preset. Only the presets compatible with the plate's printer are listed."));
+        top_sizer->Add(process_txt, 0, wxALIGN_CENTER_VERTICAL | wxALIGN_LEFT | wxTOP | wxBOTTOM, FromDIP(5));
+        top_sizer->Add(m_process_choice, 0, wxALIGN_CENTER_VERTICAL | wxALIGN_RIGHT | wxTOP | wxBOTTOM, FromDIP(5));
+    }
+
     m_bed_type_choice = new ComboBox( this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(FromDIP(240),-1), 0, NULL, wxCB_READONLY );
     auto pm           = wxGetApp().plater()->get_curr_printer_model();
     if (pm) {
@@ -624,6 +662,66 @@ void PlateSettingsDialog::sync_other_layers_print_seq(int selection, const std::
     else {
         m_other_layers_seq_panel->sync_layers_print_seq(selection, {});
     }
+}
+
+std::string PlateSettingsDialog::selected_name(const ComboBox* choice, const std::vector<std::string>& names) const
+{
+    const int selection = choice != nullptr ? choice->GetSelection() : 0;
+    return selection > 0 && selection < int(names.size()) ? names[selection] : std::string();
+}
+
+void PlateSettingsDialog::update_process_choices(const std::string& selected, bool keep_unlisted)
+{
+    const PresetBundle& bundle       = *wxGetApp().preset_bundle;
+    const std::string   printer_name = selected_name(m_printer_choice, m_printer_names);
+    const Preset*       printer      = printer_name.empty() ? &bundle.printers.get_edited_preset() : find_plate_printer_preset(bundle, printer_name);
+
+    m_process_choice->Clear();
+    m_process_names.clear();
+    m_process_choice->Append(_L("Same as project process"));
+    m_process_names.emplace_back();
+    int selection = 0;
+    if (printer != nullptr) {
+        const PresetWithVendorProfile printer_with_vendor = bundle.printers.get_preset_with_vendor_profile(*printer);
+        for (const Preset& process : bundle.prints) {
+            if (!process.is_visible || !is_compatible_with_printer(bundle.prints.get_preset_with_vendor_profile(process), printer_with_vendor))
+                continue;
+            if (process.name == selected)
+                selection = int(m_process_names.size());
+            m_process_choice->Append(from_u8(process.name));
+            m_process_names.push_back(process.name);
+        }
+    }
+    if (selection == 0 && keep_unlisted && !selected.empty()) {
+        selection = int(m_process_names.size());
+        m_process_choice->Append(from_u8(selected));
+        m_process_names.push_back(selected);
+    }
+    m_process_choice->SetSelection(selection);
+}
+
+void PlateSettingsDialog::sync_preset_override(const PlatePresetOverride& preset_override)
+{
+    if (m_printer_choice == nullptr)
+        return;
+    int printer_selection = 0;
+    auto it = std::find(m_printer_names.begin(), m_printer_names.end(), preset_override.printer);
+    if (it != m_printer_names.end())
+        printer_selection = int(it - m_printer_names.begin());
+    else if (!preset_override.printer.empty()) {
+        // A printer the plate names but which is not offered (missing, or another extruder count)
+        // stays selected, so opening the dialog does not drop the plate's setting.
+        printer_selection = int(m_printer_names.size());
+        m_printer_choice->Append(from_u8(preset_override.printer));
+        m_printer_names.push_back(preset_override.printer);
+    }
+    m_printer_choice->SetSelection(printer_selection);
+    update_process_choices(preset_override.process, true);
+}
+
+PlatePresetOverride PlateSettingsDialog::get_preset_override() const
+{
+    return { selected_name(m_printer_choice, m_printer_names), selected_name(m_process_choice, m_process_names) };
 }
 
 void PlateSettingsDialog::sync_spiral_mode(bool spiral_mode, bool as_global)
