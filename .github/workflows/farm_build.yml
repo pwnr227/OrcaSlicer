@@ -1,0 +1,37 @@
+# OrcaSlicer (Farm) fork: build only what the farm needs, Windows x64 and
+# Linux x64, reusing upstream's build_check_cache.yml / build_orca.yml so the
+# upstream workflow files stay untouched (easier merges). Artifacts: the
+# Windows installer/portable zip and the Linux AppImage on each run's page.
+name: Farm build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'doc/**', '.github/ISSUE_TEMPLATE/**']
+  workflow_dispatch:
+
+concurrency:
+  group: farm-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_linux:
+    name: Linux x64
+    uses: ./.github/workflows/build_check_cache.yml
+    with:
+      os: ubuntu-24.04
+      arch: ""
+    secrets: inherit
+
+  build_windows:
+    name: Windows x64
+    permissions:
+      actions: write
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/build_check_cache.yml
+    with:
+      os: windows-latest
+      arch: x64
+      compiler: clang
+    secrets: inherit
