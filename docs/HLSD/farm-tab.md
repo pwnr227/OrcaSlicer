@@ -44,3 +44,13 @@ own printer. A print is started only when all of these hold:
 Klipper cannot tell whether the finished part is still on the bed, so nothing starts by itself when
 a print ends. Further plates for the same printer wait on its card for "Start next", which asks for
 an empty bed again. That list is kept in memory; the files themselves stay on the printer.
+
+## Failure detection
+
+`FarmDetector` (`Utils/FarmDetector.hpp`) scores one camera picture against a picture of the empty bed,
+for a part that came loose and for spaghetti. `FarmFailureWatch` smooths the scores of a print and
+reports at most one warning and one failure. The detector is the one klipperfarm uses, and its test
+compares the scores with klipperfarm's for the same pictures, so both must change together.
+
+Detachment can only be judged when the baseline really was an empty bed: a baseline taken during a
+print already contains the part.
