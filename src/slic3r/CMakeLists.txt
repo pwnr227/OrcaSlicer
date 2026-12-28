@@ -809,6 +809,8 @@ set(SLIC3R_GUI_SOURCES
     Utils/SnapmakerPrinterAgent.hpp
     Utils/FarmDetector.cpp
     Utils/FarmDetector.hpp
+    Utils/FarmWatch.cpp
+    Utils/FarmWatch.hpp
     Utils/FarmPrinter.cpp
     Utils/FarmPrinter.hpp
     Utils/MoonrakerPrinterAgent.cpp

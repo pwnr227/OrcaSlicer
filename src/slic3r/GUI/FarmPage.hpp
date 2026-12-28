@@ -32,7 +32,7 @@ public:
     explicit FarmPage(wxWindow *parent);
     ~FarmPage() override;
 
-    // Requests run only while the page is shown, or while a printer has work queued.
+    // Requests run only while the page is shown, a printer has work queued, or this computer watches the farm.
     bool Show(bool show = true) override;
 
 private:
@@ -42,6 +42,8 @@ private:
     void build_card(Card &card);
     void update_card(Card &card);
     void update_cards();
+    void apply_options(); // the settings, to the workers
+    void edit_alerts();
 
     std::string plates_signature() const;
     void        rebuild_plates();
@@ -61,6 +63,8 @@ private:
     wxWrapSizer                       *m_cards_sizer { nullptr };
     wxPanel                           *m_plates_panel { nullptr };
     Label                             *m_empty_hint { nullptr };
+    Label                             *m_watch_hint { nullptr };
+    Button                            *m_alerts_btn { nullptr };
     Button                            *m_slice_btn { nullptr };
     Button                            *m_send_btn { nullptr };
     wxTimer                            m_timer;

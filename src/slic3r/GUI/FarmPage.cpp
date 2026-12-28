@@ -47,8 +47,10 @@
 #include "slic3r/GUI/Widgets/ComboBox.hpp"
 #include "slic3r/GUI/Widgets/Label.hpp"
 #include "slic3r/GUI/Widgets/ProgressBar.hpp"
+#include "slic3r/GUI/Widgets/TextInput.hpp"
 #include "slic3r/GUI/format.hpp"
 #include "slic3r/Utils/ASCIIFolding.hpp"
+#include "slic3r/Utils/FarmWatch.hpp"
 #include "slic3r/Utils/Http.hpp"
 #include "slic3r/Utils/Moonraker.hpp"
 
@@ -60,11 +62,49 @@ namespace {
 
 constexpr auto POLL_INTERVAL   = std::chrono::seconds(3);
 constexpr auto CAMERA_INTERVAL = std::chrono::seconds(6);
+constexpr auto ALERT_RETRY     = std::chrono::seconds(60);
+constexpr int  ALERT_TRIES     = 10;
 constexpr int  CARD_WIDTH      = 340;
 constexpr int  CAMERA_HEIGHT   = 191;
+constexpr int  HIDDEN_RELOAD_MS = 60000;
 
 const char *const CONFIG_NOZZLE   = "farm_nozzle";   // printer key -> fitted nozzle size
 const char *const CONFIG_BED_TYPE = "farm_bed_type"; // printer key -> BedType number
+const char *const CONFIG_SPAGHETTI  = "farm_find_spaghetti";  // printer key -> "1" when on
+const char *const CONFIG_LOOSE_PART = "farm_find_loose_part"; // printer key -> "1" when on
+// Section "farm": watch and send alerts from this computer.
+const char *const CONFIG_FARM  = "farm";
+const char *const KEY_WATCH    = "watch";
+const char *const KEY_PAUSE    = "pause_on_failure";
+const char *const KEY_WEBHOOK  = "discord_webhook";
+
+constexpr int COLOR_GOOD = 0x009688, COLOR_NOTICE = 0xF0A020, COLOR_BAD = 0xD01B1B;
+
+bool config_on(const char *section, const std::string &key) { return wxGetApp().app_config->get(section, key) == "1"; }
+bool farm_watching() { return config_on(CONFIG_FARM, KEY_WATCH); }
+
+// An empty string when Discord took the message, else why not. The address is a secret: it is never logged.
+std::string send_to_discord(const std::string &webhook, const FarmDiscordMessage &message, const std::atomic<bool> *stop = nullptr)
+{
+    if (!is_discord_webhook(webhook))
+        return _u8L("This is not a Discord webhook address.");
+    const std::string boundary = "----OrcaSlicerFarm7d9f3b1c5e";
+    std::string       problem;
+    Http              http = Http::post(webhook);
+    http.header("Content-Type", "multipart/form-data; boundary=" + boundary)
+        .set_post_body(discord_body(message, boundary))
+        .timeout_connect(5)
+        .timeout_max(20)
+        .on_error([&](std::string, std::string error, unsigned status) { problem = status != 0 ? "HTTP " + std::to_string(status) : error; })
+        .on_progress([stop](Http::Progress, bool &cancel) { cancel = stop != nullptr && *stop; })
+        .perform_sync();
+    return problem;
+}
+
+wxString failure_text(FarmDetection::Kind kind)
+{
+    return kind == FarmDetection::Kind::Detached ? _L("Possible loose part") : _L("Possible spaghetti");
+}
 
 wxString duration_text(double seconds)
 {
@@ -106,6 +146,15 @@ public:
         DynamicPrintConfig host;      // the printer preset's
     };
 
+    struct Options
+    {
+        bool        watch { false }; // also while the tab is hidden, and send alerts
+        bool        spaghetti { false };
+        bool        loose_part { false };
+        bool        pause_on_failure { false };
+        std::string webhook;
+    };
+
     struct View
     {
         FarmStatus               status;
@@ -117,6 +166,7 @@ public:
         int                      waiting { 0 }; // tasks not started yet
         std::vector<std::string> ready;         // files sent and waiting for Start
         wxString                 note;          // the last failure
+        wxString                 suspect;       // what looks wrong with the print, until answered
     };
 
     FarmWorker(FarmPrinter printer, std::function<void()> changed)
@@ -153,7 +203,16 @@ public:
         m_wake.notify_all();
     }
 
-    // action: "pause", "resume" or "cancel"
+    void set_options(Options options)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_options = std::move(options);
+        }
+        m_wake.notify_all();
+    }
+
+    // action: "pause", "resume", "cancel", or "keep" for a false alarm
     void control(const std::string &action) { push({ action, {}, {} }); }
     void start(const std::string &file) { push({ "start", file, {} }); }
     void forget(const std::string &file)
@@ -169,6 +228,13 @@ private:
         std::string             kind;
         std::string             file;
         std::shared_ptr<Upload> upload;
+    };
+
+    struct Alert
+    {
+        FarmDiscordMessage                    message;
+        int                                   tries { 0 };
+        std::chrono::steady_clock::time_point next_try {};
     };
 
     struct Reply
@@ -208,8 +274,9 @@ private:
             std::optional<Task> task;
             {
                 std::unique_lock<std::mutex> lock(m_mutex);
-                while (!m_stop && m_tasks.empty() && !(m_shown && std::chrono::steady_clock::now() >= next_poll)) {
-                    if (m_shown)
+                while (!m_stop && m_tasks.empty() &&
+                       !((m_shown || m_options.watch) && std::chrono::steady_clock::now() >= next_poll)) {
+                    if (m_shown || m_options.watch)
                         m_wake.wait_until(lock, next_poll);
                     else
                         m_wake.wait(lock);
@@ -225,6 +292,7 @@ private:
                 if (task)
                     perform(*task);
                 poll();
+                send_alerts();
             } catch (const std::exception &ex) {
                 set_note(from_u8(ex.what()));
             }
@@ -279,39 +347,147 @@ private:
         return st;
     }
 
+    Options options() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_options;
+    }
+
+    // The camera's picture now, or empty.
+    std::string read_picture()
+    {
+        if (!m_camera) {
+            const Reply cams = request(Http::get(m_printer.api_url + "/server/webcams/list"));
+            if (!cams.ok)
+                return {};
+            m_camera = parse_farm_camera(cams.body, m_printer.web_url);
+        }
+        if (m_camera->empty())
+            return {};
+        // No key: the camera may be another server.
+        Reply image = request(Http::get(*m_camera), false);
+        return image.ok ? std::move(image.body) : std::string();
+    }
+
     void poll()
     {
-        const FarmStatus st = read_status();
+        const auto       now  = std::chrono::steady_clock::now();
+        const Options    opts = options();
+        const FarmStatus st   = read_status();
+        const auto       news = m_watch.update(st, now);
         bool             shown;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_view.status = st;
             m_view.polled = true;
             shown         = m_shown;
+            if (!m_watch.failed())
+                m_view.suspect.clear();
         }
-        const auto now = std::chrono::steady_clock::now();
         if (!st.online) {
             m_camera.reset(); // ask again once it is back
             return;
         }
-        if (!shown || m_stop || now < m_next_camera)
+        if (opts.watch && news != FarmPrintWatch::News::None)
+            report(news, st, opts);
+
+        const bool judge = opts.watch && m_watch.wants_picture(opts.loose_part, opts.spaghetti, now);
+        if (m_stop || !(judge || (shown && now >= m_next_camera)))
             return;
-        m_next_camera = now + CAMERA_INTERVAL;
-        if (!m_camera) {
-            const Reply cams = request(Http::get(m_printer.api_url + "/server/webcams/list"));
-            if (!cams.ok)
-                return;
-            m_camera = parse_farm_camera(cams.body, m_printer.web_url);
-        }
-        if (m_camera->empty())
+        m_next_camera       = now + CAMERA_INTERVAL;
+        std::string picture = read_picture();
+        if (picture.empty())
             return;
-        // No key: the camera may be another server.
-        Reply image = request(Http::get(*m_camera), false);
-        if (!image.ok || image.body.empty())
-            return;
+        if (judge)
+            judge_picture(picture, st, opts, now);
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_view.snapshot = std::move(image.body);
+        m_view.snapshot = std::move(picture);
         ++m_view.snapshot_id;
+    }
+
+    void judge_picture(const std::string &picture, const FarmStatus &st, const Options &opts, FarmPrintWatch::Time now)
+    {
+        const auto found = m_watch.judge(FarmDetector::decode(picture), opts.loose_part, opts.spaghetti, now);
+        if (found.event == FarmFailureWatch::Event::None)
+            return;
+        const wxString what = failure_text(found.kind);
+        BOOST_LOG_TRIVIAL(warning) << "Farm: " << m_printer.name << ": " << into_u8(what) << ", score " << found.score;
+        if (found.event != FarmFailureWatch::Event::Failure)
+            return;
+        wxString outcome = _L("It is still printing.");
+        if (opts.pause_on_failure) {
+            m_watch.expect_pause(now);
+            const Reply reply = post("/printer/print/pause");
+            outcome           = reply.ok ? _L("The print was paused.") : format_wxstr(_L("The printer refused to pause: %1%"), reply.error);
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_view.suspect = what;
+        }
+        alert(format_wxstr(_L("%1% on %2%"), what, m_printer.name), print_text(st) + "\n" + outcome, COLOR_BAD, opts, picture);
+    }
+
+    // "part.gcode, 45%, layer 12/80"
+    static wxString print_text(const FarmStatus &st)
+    {
+        wxString out = from_u8(st.filename) + wxString::Format(", %d%%", int(std::lround(st.progress * 100.)));
+        if (st.total_layers > 0)
+            out += ", " + format_wxstr(_L("layer %1%/%2%"), st.layer, st.total_layers);
+        return out;
+    }
+
+    void report(FarmPrintWatch::News news, const FarmStatus &st, const Options &opts)
+    {
+        using News = FarmPrintWatch::News;
+        wxString title;
+        wxString text = from_u8(m_watch.file()) + ", " + duration_text(m_watch.seconds());
+        int      color = COLOR_NOTICE;
+        switch (news) {
+        case News::Finished:
+            title = _L("Print finished on %1%");
+            color = COLOR_GOOD;
+            break;
+        case News::Cancelled: title = _L("Print cancelled on %1%"); break;
+        case News::Failed:
+            title = _L("Print failed on %1%");
+            color = COLOR_BAD;
+            break;
+        case News::Paused:
+            title = _L("Print paused on %1%");
+            text  = print_text(st);
+            break;
+        default: title = _L("Print ended on %1%"); break;
+        }
+        if ((news == News::Failed || news == News::Paused) && !st.message.empty())
+            text += "\n" + from_u8(st.message);
+        if (news == News::Paused)
+            if (const Reply console = request(Http::get(m_printer.api_url + "/server/gcode_store?count=40")); console.ok)
+                for (const std::string &line : parse_farm_console(console.body))
+                    text += "\n> " + from_u8(line);
+        alert(format_wxstr(title, m_printer.name), text, color, opts, read_picture());
+    }
+
+    void alert(const wxString &title, const wxString &text, int color, const Options &opts, std::string picture)
+    {
+        if (!opts.webhook.empty())
+            m_alerts.push_back({ { into_u8(title), into_u8(text), m_printer.web_url, color, std::move(picture) } });
+    }
+
+    // A message that did not get through is tried again for a while.
+    void send_alerts()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (m_alerts.empty() || m_stop || now < m_alerts.front().next_try)
+            return;
+        Alert            &first = m_alerts.front();
+        const std::string problem = send_to_discord(options().webhook, first.message, &m_stop);
+        if (!problem.empty() && ++first.tries < ALERT_TRIES) {
+            first.next_try = now + ALERT_RETRY;
+            return;
+        }
+        if (!problem.empty())
+            set_note(format_wxstr(_L("The Discord alert was not sent: %1%"), problem));
+        m_alerts.pop_front();
     }
 
     void set_note(const wxString &note)
@@ -327,7 +503,15 @@ private:
             perform_upload(*task.upload);
         else if (task.kind == "start")
             perform_start(task.file);
-        else if (const Reply reply = post("/printer/print/" + task.kind); !reply.ok)
+        else if (task.kind == "keep")
+            m_watch.keep_printing(std::chrono::steady_clock::now());
+        else if (task.kind == "pause") {
+            m_watch.expect_pause(std::chrono::steady_clock::now());
+            if (const Reply reply = post("/printer/print/pause"); !reply.ok) {
+                m_watch.pause_refused();
+                set_note(format_wxstr(_L("The printer refused: %1%"), reply.error));
+            }
+        } else if (const Reply reply = post("/printer/print/" + task.kind); !reply.ok)
             set_note(format_wxstr(_L("The printer refused: %1%"), reply.error));
     }
 
@@ -339,6 +523,9 @@ private:
             set_note(format_wxstr(_L("Not started, the printer is not ready: %1%"), st.online ? state_text(st) : from_u8(st.message)));
             return;
         }
+        // The user has just said that the bed is empty.
+        if (const Options opts = options(); opts.watch && opts.loose_part)
+            m_watch.set_empty_bed(FarmDetector::decode(read_picture()), file);
         const Reply reply = post("/printer/print/start", nlohmann::json{ { "filename", file } }.dump());
         if (!reply.ok) {
             set_note(format_wxstr(_L("The print did not start: %1%"), reply.error));
@@ -415,9 +602,12 @@ private:
     std::condition_variable               m_wake;
     std::deque<Task>                      m_tasks;
     View                                  m_view;
+    Options                               m_options;
     bool                                  m_shown { false };
     std::atomic<bool>                     m_stop { false };
     // Used by the thread only.
+    FarmPrintWatch                        m_watch;
+    std::deque<Alert>                     m_alerts;
     std::optional<std::string>            m_camera;
     std::chrono::steady_clock::time_point m_next_camera {};
     std::thread                           m_thread; // last: starts when everything else is ready
@@ -441,6 +631,8 @@ struct FarmPage::Card
     Button         *pause { nullptr };
     Button         *cancel { nullptr };
     Button         *start { nullptr };
+    std::vector<wxCheckBox *> checks; // work only while this computer watches
+    Button         *keep { nullptr }; // in the place of start while something looks wrong
 };
 
 namespace {
@@ -529,6 +721,88 @@ private:
     Button          *m_send { nullptr };
 };
 
+// Whether this computer watches the printers, and where it sends what it sees.
+class FarmAlertsDialog : public DPIDialog
+{
+public:
+    explicit FarmAlertsDialog(wxWindow *parent)
+        : DPIDialog(parent, wxID_ANY, _L("Farm alerts"), wxDefaultPosition, wxDefaultSize, wxCAPTION | wxCLOSE_BOX)
+    {
+        SetBackgroundColour(*wxWHITE);
+        const AppConfig &config = *wxGetApp().app_config;
+        auto            *sizer  = new wxBoxSizer(wxVERTICAL);
+        auto            *body   = new wxBoxSizer(wxVERTICAL);
+        const int        gap    = FromDIP(20);
+
+        m_watch = new wxCheckBox(this, wxID_ANY, _L("Watch the printers on this computer while OrcaSlicer is open"));
+        m_watch->SetValue(farm_watching());
+        body->Add(m_watch);
+        body->Add(new Label(this, Label::Body_12, _L("Turn this on for one computer only, or every alert arrives twice.")), 0, wxTOP, gap / 4);
+
+        body->Add(new Label(this, Label::Body_14, _L("Discord webhook address")), 0, wxTOP, gap);
+        m_webhook = new TextInput(this, from_u8(config.get(CONFIG_FARM, KEY_WEBHOOK)), wxEmptyString, wxEmptyString, wxDefaultPosition,
+                                  wxSize(FromDIP(460), -1));
+        body->Add(m_webhook, 0, wxEXPAND | wxTOP, gap / 4);
+        body->Add(new Label(this, Label::Body_12, _L("Sends a message when a print finishes, fails, is cancelled or pauses by itself.")), 0, wxTOP,
+                  gap / 4);
+
+        m_pause = new wxCheckBox(this, wxID_ANY, _L("Pause the print when a camera check finds a failure"));
+        m_pause->SetValue(config_on(CONFIG_FARM, KEY_PAUSE));
+        body->Add(m_pause, 0, wxTOP, gap);
+
+        m_result = new Label(this, Label::Body_12, wxEmptyString, wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE, wxSize(FromDIP(460), -1));
+        body->Add(m_result, 0, wxEXPAND | wxTOP, gap);
+
+        auto *buttons = new wxBoxSizer(wxHORIZONTAL);
+        auto  add     = [&](const wxString &text, ButtonStyle style, auto action) {
+            auto *button = new Button(this, text);
+            button->SetStyle(style, ButtonType::Choice);
+            button->Bind(wxEVT_BUTTON, [action](wxCommandEvent &) { action(); });
+            buttons->Add(button, 0, wxLEFT, FromDIP(10));
+        };
+        buttons->AddStretchSpacer();
+        add(_L("Send a test"), ButtonStyle::Regular, [this] { test(); });
+        add(_L("Cancel"), ButtonStyle::Regular, [this] { EndModal(wxID_CANCEL); });
+        add(_L("Save"), ButtonStyle::Confirm, [this] { save(); });
+        body->Add(buttons, 0, wxEXPAND | wxTOP, gap);
+        sizer->Add(body, 1, wxEXPAND | wxALL, gap);
+        SetSizerAndFit(sizer);
+        CentreOnParent();
+        wxGetApp().UpdateDlgDarkUI(this);
+    }
+
+protected:
+    void on_dpi_changed(const wxRect &) override { Fit(); }
+
+private:
+    std::string webhook() const { return into_u8(m_webhook->GetTextCtrl()->GetValue().Strip(wxString::both)); }
+
+    void test()
+    {
+        wxBusyCursor      busy;
+        const std::string problem = send_to_discord(webhook(), { _u8L("Test alert"), _u8L("OrcaSlicer can send farm alerts here."), "", COLOR_GOOD, "" });
+        m_result->SetLabel(problem.empty() ? _L("Sent. Check your Discord channel.") : format_wxstr(_L("Not sent: %1%"), problem));
+    }
+
+    void save()
+    {
+        if (const std::string url = webhook(); !url.empty() && !is_discord_webhook(url)) {
+            m_result->SetLabel(_L("This is not a Discord webhook address."));
+            return;
+        }
+        AppConfig &config = *wxGetApp().app_config;
+        config.set(CONFIG_FARM, KEY_WATCH, m_watch->GetValue() ? "1" : "");
+        config.set(CONFIG_FARM, KEY_PAUSE, m_pause->GetValue() ? "1" : "");
+        config.set(CONFIG_FARM, KEY_WEBHOOK, webhook());
+        EndModal(wxID_OK);
+    }
+
+    wxCheckBox *m_watch { nullptr };
+    wxCheckBox *m_pause { nullptr };
+    TextInput  *m_webhook { nullptr };
+    Label      *m_result { nullptr };
+};
+
 Button *make_button(wxWindow *parent, const wxString &label, ButtonStyle style = ButtonStyle::Regular)
 {
     auto *button = new Button(parent, label);
@@ -546,7 +820,14 @@ FarmPage::FarmPage(wxWindow *parent) : wxPanel(parent), m_timer(this)
     m_scroll->SetBackgroundColour(*wxWHITE);
 
     auto *content = new wxBoxSizer(wxVERTICAL);
-    content->Add(new Label(m_scroll, Label::Head_16, _L("Printers")), 0, wxALL, FromDIP(12));
+    auto *printers_title = new wxBoxSizer(wxHORIZONTAL);
+    printers_title->Add(new Label(m_scroll, Label::Head_16, _L("Printers")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(20));
+    m_alerts_btn = make_button(m_scroll, _L("Alerts..."));
+    m_alerts_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { edit_alerts(); });
+    printers_title->Add(m_alerts_btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(12));
+    m_watch_hint = new Label(m_scroll, Label::Body_12, wxEmptyString);
+    printers_title->Add(m_watch_hint, 0, wxALIGN_CENTER_VERTICAL);
+    content->Add(printers_title, 0, wxALL, FromDIP(12));
     m_empty_hint = new Label(m_scroll, Label::Body_14,
                              _L("No Klipper printers yet. Edit a printer preset's connection, choose Moonraker as the host type and enter its address."));
     content->Add(m_empty_hint, 0, wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(12));
@@ -573,9 +854,18 @@ FarmPage::FarmPage(wxWindow *parent) : wxPanel(parent), m_timer(this)
     SetSizer(sizer);
 
     Bind(wxEVT_TIMER, [this](wxTimerEvent &) {
-        if (plates_signature() != m_plates_signature)
+        if (!IsShown())
+            reload_printers(); // presets may have changed since
+        else if (plates_signature() != m_plates_signature)
             rebuild_plates();
     });
+    if (farm_watching())
+        CallAfter([this] {
+            if (!IsShown()) {
+                reload_printers();
+                m_timer.Start(HIDDEN_RELOAD_MS);
+            }
+        });
 }
 
 FarmPage::~FarmPage()
@@ -592,7 +882,9 @@ bool FarmPage::Show(bool show)
         reload_printers();
         rebuild_plates();
         m_timer.Start(1000);
-    } else
+    } else if (farm_watching())
+        m_timer.Start(HIDDEN_RELOAD_MS);
+    else
         m_timer.Stop();
     for (auto &card : m_cards)
         card->worker->set_shown(show);
@@ -658,8 +950,32 @@ void FarmPage::reload_printers()
             m_cards.push_back(std::move(card));
         }
     }
+    apply_options();
     update_cards();
     m_scroll->FitInside();
+    m_scroll->Layout();
+}
+
+void FarmPage::apply_options()
+{
+    const AppConfig &config = *wxGetApp().app_config;
+    const bool       watch  = farm_watching();
+    for (auto &card : m_cards) {
+        const std::string &key = card->printer.key;
+        card->worker->set_options({ watch, config_on(CONFIG_SPAGHETTI, key), config_on(CONFIG_LOOSE_PART, key), config_on(CONFIG_FARM, KEY_PAUSE),
+                                    config.get(CONFIG_FARM, KEY_WEBHOOK) });
+        for (wxCheckBox *box : card->checks)
+            box->Enable(watch);
+    }
+    m_watch_hint->SetLabel(watch ? _L("This computer watches the printers while OrcaSlicer is open.") : wxString());
+}
+
+void FarmPage::edit_alerts()
+{
+    FarmAlertsDialog dlg(this);
+    if (dlg.ShowModal() != wxID_OK)
+        return;
+    apply_options();
     m_scroll->Layout();
 }
 
@@ -724,10 +1040,14 @@ void FarmPage::build_card(Card &card)
         if (dlg.ShowModal() == wxID_YES)
             worker->start(ready.front());
     });
+    card.keep = make_button(card.panel, _L("Keep printing"), ButtonStyle::Confirm);
+    card.keep->SetToolTip(_L("It is a false alarm. The print is not checked for 15 minutes."));
+    card.keep->Bind(wxEVT_BUTTON, [worker](wxCommandEvent &) { worker->control("keep"); });
+    card.keep->Hide();
     auto *open = make_button(card.panel, "Mainsail");
     open->SetToolTip(_L("Open this printer's own web page"));
     open->Bind(wxEVT_BUTTON, [url = card.printer.web_url](wxCommandEvent &) { wxLaunchDefaultBrowser(from_u8(url)); });
-    for (Button *button : { card.pause, card.cancel, card.start, open })
+    for (Button *button : { card.pause, card.cancel, card.start, card.keep, open })
         buttons->Add(button, 0, wxRIGHT, FromDIP(6));
     sizer->Add(buttons, 0, wxALL, gap);
 
@@ -766,6 +1086,27 @@ void FarmPage::build_card(Card &card)
     setup->Add(new Label(card.panel, Label::Body_12, _L("Bed")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(4));
     setup->Add(bed, 0, wxALIGN_CENTER_VERTICAL);
     sizer->Add(setup, 0, wxLEFT | wxRIGHT | wxBOTTOM, gap);
+
+    auto *checks = new wxBoxSizer(wxHORIZONTAL);
+    checks->Add(new Label(card.panel, Label::Body_12, _L("Camera check")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
+    auto add_check = [&](const wxString &text, const wxString &tip, const char *section) {
+        auto *box = new wxCheckBox(card.panel, wxID_ANY, text);
+        box->SetFont(Label::Body_12);
+        box->SetToolTip(tip);
+        box->SetValue(config_on(section, key));
+        box->Bind(wxEVT_CHECKBOX, [this, box, section, key](wxCommandEvent &) {
+            wxGetApp().app_config->set(section, key, box->GetValue() ? "1" : "");
+            apply_options();
+        });
+        checks->Add(box, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(12));
+        card.checks.push_back(box);
+    };
+    add_check(_L("Spaghetti"), _L("Look for strands next to the part. Needs a camera that sees the bed at the same place during the whole print."),
+              CONFIG_SPAGHETTI);
+    add_check(_L("Loose part"),
+              _L("Look for a part that moved or came off. Works for prints started here, with a camera that sees the bed at the same place during the whole print."),
+              CONFIG_LOOSE_PART);
+    sizer->Add(checks, 0, wxLEFT | wxRIGHT | wxBOTTOM, gap);
 
     card.panel->SetSizerAndFit(sizer);
     m_cards_sizer->Add(card.panel, 0, wxALL, gap);
@@ -822,13 +1163,19 @@ void FarmPage::update_card(Card &card)
         ready = view.ready.size() == 1 ? format_wxstr(_L("Next: %1%"), view.ready.front()) :
                                          format_wxstr(_L("Next: %1% (and %2% more)"), view.ready.front(), view.ready.size() - 1);
     set(card.ready, ready);
-    set(card.note, view.note);
-    card.note->SetToolTip(view.note);
+    const wxString &note = view.suspect.empty() ? view.note : view.suspect;
+    set(card.note, note);
+    card.note->SetToolTip(note);
 
     if (const wxString label = st.paused() ? _L("Resume") : _L("Pause"); card.pause->GetLabel() != label)
         card.pause->SetLabel(label);
     card.pause->Enable(busy);
     card.cancel->Enable(busy);
+    if (const bool suspect = !view.suspect.empty(); card.keep->IsShown() != suspect) {
+        card.keep->Show(suspect);
+        card.start->Show(!suspect);
+        card.panel->Layout();
+    }
     card.start->Enable(st.can_start() && !view.ready.empty() && view.upload_percent < 0 && view.waiting == 0);
 
     if (view.snapshot_id != card.snapshot_id) {

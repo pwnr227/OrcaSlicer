@@ -17,6 +17,7 @@ add_executable(${_TEST_NAME}_tests
     test_colour_picker_field.cpp
     test_farm_detector.cpp
     test_farm_printer.cpp
+    test_farm_watch.cpp
     test_field_number_text.cpp
     test_filament_color_picker.cpp
     test_ams_materials_setting.cpp
