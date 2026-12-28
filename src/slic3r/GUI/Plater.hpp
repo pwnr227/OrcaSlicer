@@ -9,6 +9,7 @@
 #include "libslic3r/Color.hpp"
 #include "libslic3r/Format/ProjectStrategy.hpp"
 #include <functional>
+#include <optional>
 #include <array>
 #include "libslic3r/Point.hpp"
 #include "libslic3r/libslic3r.h"
@@ -42,6 +43,7 @@
 #include "Jobs/PrintJob.hpp"
 #include "Jobs/SendJob.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/PlatePresetOverride.hpp"
 #include "libslic3r/PrintBase.hpp"
 
 #include "libslic3r/calib.hpp"
@@ -862,6 +864,9 @@ public:
     // True when the active preset references plugins that are missing and not yet acknowledged, as
     // of the last validate_current_plate. Other slice-ready writers consult this to stay consistent.
     bool plugins_block_slicing() const;
+    // Gives a plate its own printer / process presets (empty names: the project's) and, when set,
+    // its bed type. One undo step.
+    void set_plate_presets(int plate_index, const PlatePresetOverride &preset_override, std::optional<BedType> bed_type);
     //BBS: select the plate by index
     int select_plate(int plate_index, bool need_slice = false);
     //BBS: update progress result

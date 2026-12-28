@@ -418,6 +418,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/MultiMachine.hpp
     GUI/MultiMachineManagerPage.cpp
     GUI/MultiMachineManagerPage.hpp
+    GUI/FarmPage.cpp
+    GUI/FarmPage.hpp
     GUI/MultiMachinePage.cpp
     GUI/MultiMachinePage.hpp
     GUI/MultiPrintJob.cpp
@@ -805,6 +807,8 @@ set(SLIC3R_GUI_SOURCES
     Utils/QidiPrinterAgent.hpp
     Utils/SnapmakerPrinterAgent.cpp
     Utils/SnapmakerPrinterAgent.hpp
+    Utils/FarmPrinter.cpp
+    Utils/FarmPrinter.hpp
     Utils/MoonrakerPrinterAgent.cpp
     Utils/MoonrakerPrinterAgent.hpp
     Utils/Moonraker.cpp

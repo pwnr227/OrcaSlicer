@@ -50,6 +50,7 @@
 // comes first, which silently defeats PluginPages' selection round-trip across a tab relayout.
 #define TAB_ID_MONITOR_WEB   "monitor_web"
 #define TAB_ID_MULTI_DEVICE  "multi_device"
+#define TAB_ID_FARM          "farm"
 #define TAB_ID_PROJECT       "project"
 #define TAB_ID_CALIBRATION   "calibration"
 
@@ -77,6 +78,7 @@ class DiffPresetDialog;
 class ParamsPanel;
 class MonitorPanel;
 class MultiMachinePage;
+class FarmPage;
 class ProjectPanel;
 class CalibrationPanel;
 class PrinterWebView;
@@ -528,6 +530,7 @@ public:
 
     //AuxiliaryPanel*       m_auxiliary{ nullptr };
     LazyPage<MultiMachinePage>* m_multi_machine_page{ nullptr };
+    LazyPage<FarmPage>* m_farm_page{ nullptr };
     LazyPage<ProjectPanel>* m_project_page{ nullptr };
 
     LazyPage<CalibrationPanel>* m_calibration_page{ nullptr };

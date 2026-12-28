@@ -23,6 +23,7 @@
 #include "slic3r/GUI/Monitor.hpp"
 #include "slic3r/GUI/PrinterWebView.hpp"
 #include "slic3r/GUI/MultiMachinePage.hpp"
+#include "slic3r/GUI/FarmPage.hpp"
 #include "slic3r/GUI/CalibrationPanel.hpp"
 #include "slic3r/GUI/ReleaseNote.hpp"
 #include "slic3r/GUI/GUI.hpp"
@@ -1628,6 +1629,11 @@ void MainFrame::init_tabpanel() {
         // TODO: change the bitmap
         m_tabpanel->AddPage(TAB_ID_MULTI_DEVICE, m_multi_machine_page, _L("Multi-device"), "tab_multi_active");
     }
+
+    // Farm fork: always there, whatever the selected printer is.
+    m_farm_page = new LazyPage<FarmPage>(m_tabpanel, TAB_ID_FARM, 45);
+    m_lazy_pages.push_back(m_farm_page);
+    m_tabpanel->AddPage(TAB_ID_FARM, m_farm_page, _L("Farm"), "tab_multi_active");
 
     m_project_page = new LazyPage<ProjectPanel>(m_tabpanel, TAB_ID_PROJECT, 60);
     m_lazy_pages.push_back(m_project_page);

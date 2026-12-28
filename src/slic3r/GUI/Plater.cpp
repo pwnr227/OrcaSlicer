@@ -23205,6 +23205,29 @@ bool Plater::plugins_block_slicing() const
     return has_missing_plugins() || has_inactive_plugins() || has_broken_plugins();
 }
 
+void Plater::set_plate_presets(int plate_index, const PlatePresetOverride &preset_override, std::optional<BedType> bed_type)
+{
+    PartPlate *plate = p->partplate_list.get_plate(plate_index);
+    if (plate == nullptr)
+        return;
+    const bool new_presets = preset_override != plate->preset_override();
+    const bool new_bed     = bed_type && *bed_type != plate->get_bed_type();
+    if (!new_presets && !new_bed)
+        return;
+    take_snapshot("Change plate printer");
+    if (new_presets) {
+        plate->set_preset_override(preset_override);
+        p->partplate_list.refresh_plate_beds();
+        p->view3D->plates_count_changed();
+        p->update_print_volume_state();
+    }
+    if (new_bed)
+        plate->set_bed_type(*bed_type);
+    update_project_dirty_from_presets();
+    set_plater_dirty(true);
+    update();
+}
+
 void Plater::open_platesettings_dialog(wxCommandEvent& evt) {
     int plate_index = evt.GetInt();
     PlateSettingsDialog dlg(this, _L("Plate Settings"), evt.GetString() == "only_layer_sequence");
