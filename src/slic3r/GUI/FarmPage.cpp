@@ -691,7 +691,7 @@ void FarmPage::build_card(Card &card)
     sizer->Add(card.camera, 0, wxLEFT | wxRIGHT, gap);
 
     auto label = [&](const wxFont &font) {
-        auto *l = new Label(card.panel, font, wxEmptyString, wxST_ELLIPSIZE_END, wide);
+        auto *l = new Label(card.panel, font, wxEmptyString, wxST_ELLIPSIZE_END | wxST_NO_AUTORESIZE, wide);
         l->SetMinSize(wide);
         sizer->Add(l, 0, wxLEFT | wxRIGHT | wxTOP, gap);
         return l;
@@ -782,9 +782,9 @@ void FarmPage::update_cards()
 
 void FarmPage::update_card(Card &card)
 {
-    auto set = [](Label *label, const wxString &text) {
-        if (label->GetLabel() != text)
-            label->SetLabel(text);
+    auto set = [](Label *label, wxString text) { // one line; Label skips a text it already shows
+        text.Replace("\n", " ");
+        label->SetLabel(text);
     };
     const FarmWorker::View view = card.worker->view();
     const FarmStatus      &st   = view.status;
@@ -794,8 +794,12 @@ void FarmPage::update_card(Card &card)
         card.state->SetLabel(state);
         card.panel->Layout(); // the only label sized to its text
     }
-    card.file->SetToolTip(from_u8(st.filename));
-    set(card.file, busy || st.state == "complete" || st.state == "cancelled" ? from_u8(st.filename) : from_u8(st.message));
+    const bool     has_file = busy || st.state == "complete" || st.state == "cancelled";
+    const wxString file     = from_u8(has_file ? st.filename : st.message);
+    // Http's own errors are several lines of curl detail: that goes in the tooltip.
+    set(card.file, !st.online && boost::starts_with(st.message, "curl:") ? _L("No answer from the printer") : file);
+    if (card.file->GetToolTipText() != file)
+        card.file->SetToolTip(file);
     card.progress->SetProgress(busy ? int(std::lround(st.progress * 100.)) : 0);
 
     wxString detail;
