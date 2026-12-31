@@ -502,6 +502,12 @@ public:
                                                                                                std::string &      preset_setting_id,
                                                                                                int                extruder_id,
                                                                                                NozzleVolumeType   nozzle_volume_type);
+    // Copies the printer of the given preset, with every nozzle size, the processes and the visible printer-specific
+    // filaments, into user presets named after new_name that no longer inherit from the source.
+    // See docs/HLSD/duplicate-printer.md. Returns the name of the copy of the given preset, or an empty string and
+    // a translated message in error. Unsaved edits are not copied.
+    std::string                 duplicate_printer(const std::string &printer_name, const std::string &new_name, std::string &error);
+
     Preset *                    get_similar_printer_preset(std::string printer_model, std::string printer_variant);
 
     PresetCollection            prints;

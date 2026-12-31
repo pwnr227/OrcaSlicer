@@ -300,6 +300,7 @@
 #include "StepMeshDialog.hpp"
 #include "FilamentMapDialog.hpp"
 #include "CloneDialog.hpp"
+#include "DuplicatePrinterDialog.hpp"
 #include "PurgeModeDialog.hpp"
 
 #include "DeviceCore/DevFilaSystem.h"
@@ -976,6 +977,7 @@ struct Sidebar::priv
     ScalableButton* m_printer_icon = nullptr;
     ScalableButton* m_printer_connect = nullptr;
     ScalableButton* m_printer_bbl_sync = nullptr;
+    ScalableButton* m_printer_duplicate = nullptr;
     ScalableButton* m_printer_setting = nullptr;
     wxStaticText *  m_text_printer_settings = nullptr;
     wxPanel* m_panel_printer_content = nullptr;
@@ -2849,6 +2851,10 @@ Sidebar::Sidebar(Plater *parent)
             deal_btn_sync();
         });
 
+        p->m_printer_duplicate = new ScalableButton(p->m_panel_printer_title, wxID_ANY, "menu_copy");
+        p->m_printer_duplicate->SetToolTip(_L("Duplicate printer"));
+        p->m_printer_duplicate->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { duplicate_printer(); });
+
         p->m_printer_setting = new ScalableButton(p->m_panel_printer_title, wxID_ANY, "settings");
         p->m_printer_setting->Bind(wxEVT_BUTTON, [](wxCommandEvent &e) {
             // p->editing_filament = -1;
@@ -2864,6 +2870,7 @@ Sidebar::Sidebar(Plater *parent)
         //h_sizer_title->AddStretchSpacer();
         h_sizer_title->Add(p->m_printer_connect , 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing())); // used larger margin to prevent accidental clicks
         h_sizer_title->Add(p->m_printer_bbl_sync, 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing())); // used larger margin to prevent accidental clicks
+        h_sizer_title->Add(p->m_printer_duplicate, 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing()));
         h_sizer_title->Add(p->m_printer_setting, 0, wxALIGN_CENTER);
         h_sizer_title->AddSpacer(FromDIP(SidebarProps::TitlebarMargin()));
         h_sizer_title->SetMinSize(-1, 3 * em);
@@ -3699,6 +3706,51 @@ void Sidebar::create_printer_preset()
             p->editing_filament = -1;
             if (p->combo_printer->switch_to_tab()) p->editing_filament = 0;
         }
+    }
+}
+
+void Sidebar::duplicate_printer()
+{
+    PresetBundle &bundle = *wxGetApp().preset_bundle;
+    // The copy is made from saved presets.
+    if (!wxGetApp().check_and_save_current_preset_changes(_L("Duplicate printer"), _L("Some presets are modified."), false))
+        return;
+
+    const std::string source = bundle.printers.get_selected_preset_name();
+    std::string       name   = bundle.printers.get_selected_preset().config.opt_string("printer_model");
+    // TRN Suggested name for the copy of a printer. %1% is the name of the original.
+    name = format(_u8L("%1% copy"), name.empty() ? source : name);
+    for (;;) {
+        DuplicatePrinterDialog dlg(wxGetApp().mainframe, source, name);
+        if (dlg.ShowModal() != wxID_OK)
+            return;
+        name = dlg.printer_name();
+
+        std::string error;
+        std::string created;
+        {
+            wxBusyCursor busy;
+            created = bundle.duplicate_printer(source, name, error);
+        }
+        if (created.empty()) {
+            MessageDialog(wxGetApp().mainframe, from_u8(error), _L("Duplicate printer"), wxOK | wxICON_WARNING).ShowModal();
+            continue;
+        }
+
+        wxGetApp().load_current_presets();
+        wxGetApp().get_tab(Preset::TYPE_PRINTER)->select_preset(created);
+        wxGetApp().mainframe->update_side_preset_ui();
+        update_ui_from_settings();
+        update_all_preset_comboboxes();
+        MessageDialog(wxGetApp().mainframe,
+                      // TRN %1% is the name of the new printer. "All nozzles" and "All processes" are parts of preset names. Don't translate them.
+                      format_wxstr(_L("\"%1%\" is ready.\n\nTo change every nozzle size, edit and save the printer \"%1% - All nozzles\".\n"
+                                      "To change every process, edit and save the process \"All processes @%1%\".\n\n"
+                                      "A nozzle size or process that has its own value for a setting keeps it."),
+                                   name),
+                      _L("Duplicate printer"), wxOK | wxICON_INFORMATION)
+            .ShowModal();
+        return;
     }
 }
 
@@ -5500,6 +5552,7 @@ void Sidebar::msw_rescale()
     p->m_printer_icon->msw_rescale();
     p->m_printer_connect->msw_rescale();
     p->m_printer_bbl_sync->msw_rescale();
+    p->m_printer_duplicate->msw_rescale();
     p->m_printer_icon->msw_rescale();
     p->m_printer_setting->msw_rescale();
 
@@ -5615,7 +5668,7 @@ void Sidebar::sys_color_changed()
     //    wxGetApp().UpdateDarkUI(btn, true);
     p->m_printer_icon->msw_rescale();
     p->m_printer_setting->msw_rescale();
-    p->m_printer_setting->msw_rescale();
+    p->m_printer_duplicate->msw_rescale();
     p->m_filament_icon->msw_rescale();
     p->m_bpButton_add_filament->msw_rescale();
     p->m_bpButton_del_filament->msw_rescale();

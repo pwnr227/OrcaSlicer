@@ -5353,6 +5353,253 @@ Preset *PresetBundle::get_similar_printer_preset(std::string printer_model, std:
     return printer_presets.begin()->second;
 }
 
+std::string PresetBundle::duplicate_printer(const std::string &printer_name, const std::string &new_name, std::string &error)
+{
+    // Settings that say which nozzle a preset is for, or that name other presets. They never spread to other nozzle sizes.
+    static const std::set<std::string> identity_keys = {
+        "inherits", "printer_settings_id", "printer_model", "printer_variant", "nozzle_diameter", "min_layer_height", "max_layer_height",
+        "default_print_profile", "default_filament_profile", "printer_extruder_id", "printer_extruder_variant", "extruder_variant_list"};
+
+    const Preset *source = printers.find_preset(printer_name, false, true);
+    if (source == nullptr || source->is_default || source->printer_technology() != ptFFF) {
+        error = L("This printer can't be duplicated.");
+        return {};
+    }
+
+    // 1) One member per nozzle size, each with its complete settings.
+    struct Member
+    {
+        const Preset      *preset;
+        DynamicPrintConfig config;
+        std::string        variant;
+        std::string        name;
+    };
+    std::vector<Member> members;
+    // The built-in preset the source comes from. An imported profile may have no parent and still name a built-in model.
+    const Preset *base = source;
+    while (base != nullptr && !base->is_system)
+        base = base->inherits().empty() ? nullptr : printers.find_preset(base->inherits(), false, true);
+    if (base == nullptr)
+        base = printers.find_system_preset_by_model_and_variant(source->config.opt_string("printer_model"),
+                                                                source->config.opt_string("printer_variant"));
+    const std::string model = (base ? base : source)->config.opt_string("printer_model");
+    for (const Preset &preset : printers.get_presets())
+        if (!preset.is_default && !preset.is_project_embedded && preset.is_system == (base != nullptr) &&
+            preset.config.opt_string("printer_model") == model && !model.empty())
+            members.push_back({&preset, preset.config, preset.config.opt_string("printer_variant"), {}});
+    const Preset *main_preset = base ? base : source;
+    auto main_member = std::find_if(members.begin(), members.end(), [main_preset](const Member &m) { return m.preset == main_preset; });
+    if (main_member == members.end()) {
+        error = L("This printer can't be duplicated.");
+        return {};
+    }
+    // The preset that the shared settings start from goes first.
+    std::rotate(members.begin(), main_member, main_member + 1);
+    if (base && base->vendor && base->vendor->id == "BBL") {
+        error = L("Bambu Lab printers can't be duplicated, because their device features depend on the built-in profile.");
+        return {};
+    }
+
+    // 2) The user's own changes go to every nozzle size, except to settings that the vendor tunes per nozzle size.
+    if (base != source && base != nullptr) {
+        for (const std::string &key : source->config.diff(base->config)) {
+            if (identity_keys.count(key) > 0)
+                continue;
+            const ConfigOption *stock = base->config.option(key);
+            const bool per_nozzle = !boost::ends_with(key, "_gcode") &&
+                std::any_of(members.begin(), members.end(), [&](const Member &m) {
+                    const ConfigOption *other = m.preset->config.option(key);
+                    return (stock == nullptr) != (other == nullptr) || (stock && *stock != *other);
+                });
+            if (!per_nozzle)
+                for (size_t i = 1; i < members.size(); ++i)
+                    members[i].config.set_key_value(key, source->config.option(key)->clone());
+        }
+        members.front().config = source->config;
+    }
+
+    // 3) Names. A comparison without case keeps the files apart on Windows and macOS.
+    std::set<std::string> taken;
+    for (const PresetCollection *collection : std::initializer_list<const PresetCollection *>{&printers, &prints, &filaments})
+        for (const Preset &preset : collection->get_presets())
+            taken.insert(boost::to_lower_copy(preset.name));
+    auto unique_name = [&taken](const std::string &wanted) {
+        std::string name = wanted;
+        for (int i = 2; !taken.insert(boost::to_lower_copy(name)).second; ++i)
+            name = wanted + " (" + std::to_string(i) + ")";
+        return name;
+    };
+    const std::string shared_printer = new_name + " - All nozzles";
+    const std::string shared_process = "All processes @" + new_name;
+    bool name_used = !taken.insert(boost::to_lower_copy(shared_printer)).second || !taken.insert(boost::to_lower_copy(shared_process)).second;
+    for (const Preset &preset : printers.get_presets())
+        name_used |= boost::iequals(preset.config.opt_string("printer_model"), new_name);
+    if (name_used) {
+        error = L("A printer with this name already exists.");
+        return {};
+    }
+    for (Member &member : members)
+        member.name = unique_name(new_name + " " + member.variant + " nozzle");
+
+    // The copies that a process or filament preset fits. A preset that fits every printer needs no copy.
+    auto fitting_members = [&](const Preset &preset) {
+        std::vector<const Member *> out;
+        const auto *listed = preset.config.option<ConfigOptionStrings>("compatible_printers");
+        // The copy of a copy takes the user's presets only. A built-in one that matches by condition fits the copy as it is.
+        if (preset.is_default || preset.is_project_embedded || (base == nullptr && preset.is_system) ||
+            ((listed == nullptr || listed->values.empty()) && preset.compatible_printers_condition().empty()))
+            return out;
+        const PresetWithVendorProfile candidate(preset, preset.vendor);
+        for (const Member &member : members) {
+            Preset printer = *member.preset;
+            // A copy's shared process fits the shared printer only, so it isn't taken for a process of its own.
+            if (base == nullptr)
+                printer.inherits().clear();
+            if (is_compatible_with_printer(candidate, PresetWithVendorProfile(printer, printer.vendor)) ||
+                (base != nullptr && base != source && member.preset == base &&
+                 is_compatible_with_printer(candidate, PresetWithVendorProfile(*source, nullptr))))
+                out.push_back(&member);
+        }
+        return out;
+    };
+    struct Copy
+    {
+        const Preset            *preset;
+        std::string              name;
+        std::vector<std::string> printers;
+    };
+    auto collect = [&](const PresetCollection &collection) {
+        std::vector<Copy> out;
+        for (const Preset &preset : collection.get_presets()) {
+            if (preset.type == Preset::TYPE_FILAMENT && !preset.is_visible)
+                continue;
+            const std::vector<const Member *> fitting = fitting_members(preset);
+            if (fitting.empty())
+                continue;
+            std::string label = get_preset_bare_name(preset.name);
+            label = boost::trim_copy(label.substr(0, label.find('@')));
+            std::replace(label.begin(), label.end(), '/', '-');
+            const std::string printer = fitting.size() == 1 && members.size() > 1 ? fitting.front()->name : new_name;
+            Copy copy{&preset, unique_name(label + " @" + printer), {}};
+            for (const Member *member : fitting)
+                copy.printers.push_back(member->name);
+            out.push_back(std::move(copy));
+        }
+        return out;
+    };
+    std::vector<Copy> process_copies  = collect(prints);
+    std::vector<Copy> filament_copies = collect(filaments);
+    if (process_copies.empty()) {
+        error = L("No process preset fits this printer.");
+        return {};
+    }
+
+    // 4) The bed picture is otherwise looked up by the built-in model. It is copied because the resources folder of an
+    // AppImage moves with every launch.
+    std::string bed_files[2];
+    if (base != nullptr) {
+        const std::string stock[2] = {PresetUtils::system_printer_bed_model(*base), PresetUtils::system_printer_bed_texture(*base)};
+        const boost::filesystem::path folder = boost::filesystem::path(data_dir()) / "printer_beds" / new_name;
+        for (size_t i = 0; i < 2; ++i) {
+            boost::system::error_code ec;
+            if (stock[i].empty() || !boost::filesystem::exists(stock[i], ec))
+                continue;
+            boost::filesystem::create_directories(folder, ec);
+            const std::string target = (folder / boost::filesystem::path(stock[i]).filename()).string();
+            std::string       copy_error;
+            if (copy_file(stock[i], target, copy_error) == SUCCESS)
+                bed_files[i] = target;
+            else
+                BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << ": can not copy " << stock[i] << ": " << copy_error;
+        }
+    }
+    for (Member &member : members) {
+        const char *keys[2] = {"bed_custom_model", "bed_custom_texture"};
+        for (size_t i = 0; i < 2; ++i)
+            if (std::string &value = member.config.option<ConfigOptionString>(keys[i], true)->value; value.empty())
+                value = bed_files[i];
+        member.config.option<ConfigOptionString>("printer_model", true)->value   = new_name;
+        member.config.option<ConfigOptionString>("printer_variant", true)->value = member.variant;
+        // The default process may be missing or, in some built-in profiles, not fit its own printer.
+        std::string &process = member.config.option<ConfigOptionString>("default_print_profile", true)->value;
+        const Copy  *fitting = nullptr;
+        for (const Copy &copy : process_copies)
+            if (std::find(copy.printers.begin(), copy.printers.end(), member.name) != copy.printers.end() &&
+                (fitting == nullptr || copy.preset->name == process))
+                fitting = &copy;
+        process = fitting ? fitting->name : std::string();
+        for (std::string &filament : member.config.option<ConfigOptionStrings>("default_filament_profile", true)->values)
+            for (const Copy &copy : filament_copies)
+                if (copy.preset->name == filament) {
+                    filament = copy.name;
+                    break;
+                }
+    }
+
+    // 5) Write the presets, each shared one before those that inherit from it. The sources are taken by value, because
+    // inserting presets moves the ones they point to.
+    std::vector<Preset> new_printers, new_processes, new_filaments;
+    std::string         default_process = members.front().config.opt_string("default_print_profile");
+    if (default_process.empty())
+        default_process = process_copies.front().name;
+    new_printers.push_back(*members.front().preset);
+    new_printers.back().name   = shared_printer;
+    new_printers.back().config = members.front().config;
+    // A model of its own keeps the shared printer out of the copy's nozzle sizes.
+    new_printers.back().config.option<ConfigOptionString>("printer_model", true)->value         = shared_printer;
+    new_printers.back().config.option<ConfigOptionString>("default_print_profile", true)->value = shared_process;
+    for (const Member &member : members) {
+        new_printers.push_back(*member.preset);
+        new_printers.back().name   = member.name;
+        new_printers.back().config = member.config;
+    }
+    auto set_printers = [](Preset &preset, std::vector<std::string> names) {
+        preset.config.option<ConfigOptionStrings>("compatible_printers", true)->values = std::move(names);
+        preset.config.option<ConfigOptionString>("compatible_printers_condition", true)->value.clear();
+    };
+    for (const Copy &copy : process_copies)
+        if (copy.name == default_process) {
+            new_processes.push_back(*copy.preset);
+            new_processes.back().name = shared_process;
+            set_printers(new_processes.back(), {shared_printer});
+        }
+    for (const Copy &copy : process_copies) {
+        new_processes.push_back(*copy.preset);
+        new_processes.back().name = copy.name;
+        set_printers(new_processes.back(), copy.printers);
+    }
+    for (const Copy &copy : filament_copies) {
+        new_filaments.push_back(*copy.preset);
+        new_filaments.back().name = copy.name;
+        std::vector<std::string> names = copy.printers;
+        // A preset that fits the shared printer also fits every printer that inherits from it.
+        if (names.size() == members.size())
+            names.push_back(shared_printer);
+        set_printers(new_filaments.back(), std::move(names));
+        // The list names processes that the copy doesn't use.
+        if (auto *processes = new_filaments.back().config.option<ConfigOptionStrings>("compatible_prints"))
+            processes->values.clear();
+    }
+
+    const std::string result = members.front().name;
+    auto write = [&error](PresetCollection &collection, const std::vector<Preset> &presets, const std::string &parent) {
+        std::vector<const Preset *> sources;
+        for (const Preset &preset : presets)
+            sources.push_back(&preset);
+        std::vector<std::string> failures;
+        if (collection.clone_presets(sources, failures, [&parent](Preset &preset, Preset::Type &) {
+                if (!parent.empty() && preset.name != parent)
+                    preset.inherits() = parent;
+            }))
+            return true;
+        error = L("A printer with this name already exists.");
+        return false;
+    };
+    if (!write(printers, new_printers, shared_printer) || !write(prints, new_processes, shared_process) || !write(filaments, new_filaments, {}))
+        return {};
+    return result;
+}
+
 void PresetBundle::install_slot_filaments(AppConfig &config)
 {
     // User presets have no vendor, so the filaments section never hides them.

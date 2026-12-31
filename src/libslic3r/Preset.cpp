@@ -3351,7 +3351,10 @@ bool PresetCollection::clone_presets(std::vector<Preset const *> const &presets,
         assert((it == m_presets.end() || it->name != preset.name) || force_rewritten);
         if (it == m_presets.end() || it->name != preset.name) {
             Preset &new_preset = *m_presets.insert(it, preset);
-            new_preset.save(nullptr);
+            // A modifier may give the clone a parent, cloned before it, and then only the difference is stored.
+            const Preset *parent = new_preset.inherits().empty() ? nullptr : this->find_preset(new_preset.inherits(), false, true);
+            DynamicPrintConfig parent_config = parent ? parent->config : DynamicPrintConfig();
+            new_preset.save(parent ? &parent_config : nullptr);
         } else if (force_rewritten) {
             *it = preset;
             (*it).save(nullptr);
