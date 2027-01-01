@@ -9067,9 +9067,15 @@ void GLCanvas3D::_render_bed(const Transform3d& view_matrix, const Transform3d& 
     } else {
         // With the other plates hidden, the axes go to the current plate as in Preview.
         m_bed.set_axes_mode(m_main_toolbar.is_enabled() && !_hides_inactive_plates());
-        // Orca: the bed model is the project's printer's; a plate with its own printer draws only its plate.
-        if (const PartPlate* plate = wxGetApp().plater()->get_partplate_list().get_curr_plate(); plate != nullptr && plate->has_printer_override())
+        // Orca: a plate with its own printer shows that printer's bed in place of the project's.
+        if (PartPlate* plate = wxGetApp().plater()->get_partplate_list().get_curr_plate(); plate != nullptr && plate->has_printer_override()) {
+            if (Bed3D* bed = plate->override_bed_model()) {
+                bed->on_change_color_mode(m_is_dark);
+                bed->set_axes_mode(m_main_toolbar.is_enabled() && !_hides_inactive_plates());
+                bed->render(*this, view_matrix, projection_matrix, bottom, scale_factor, show_axes);
+            }
             return;
+        }
     }
     m_bed.render(*this, view_matrix, projection_matrix, bottom, scale_factor, show_axes);
 }

@@ -119,6 +119,9 @@ struct PlateBed
     int                  depth { 0 };
     float                height_to_lid { 0.f };
     float                height_to_rod { 0.f };
+    // The bed's model (STL) and picture, empty when the printer has none.
+    std::string          model_filename;
+    std::string          texture_filename;
     // Bounding box of `shape`, used to size the plate grid.
     BoundingBoxf         extents;
 
@@ -238,6 +241,8 @@ private:
     // Process settings changed for this plate only, on top of its process preset.
     DynamicPrintConfig      m_process_edits;
     std::optional<PlateBed> m_override_bed;
+    // Draws m_override_bed when this plate is selected; its model is loaded the first time it is drawn.
+    std::unique_ptr<Bed3D>  m_override_bed_model;
 
     // SoftFever
     // part plate name
@@ -378,6 +383,7 @@ public:
     bool has_printer_override() const { return !m_preset_override.printer.empty(); }
     // The bed of the plate's own printer, when it has one that resolves.
     const std::optional<PlateBed>& override_bed() const { return m_override_bed; }
+    Bed3D* override_bed_model() const { return m_override_bed ? m_override_bed_model.get() : nullptr; }
     double get_printable_height() const { return m_height; }
 
     // set print sequence per plate
@@ -849,6 +855,8 @@ class PartPlateList : public ObjectBase
     bool m_intialized;
     std::string m_logo_texture_filename;
     GLTexture m_logo_texture;
+    // Bed pictures of the plates with their own printer, by file name.
+    std::map<std::string, GLTexture> m_override_logo_textures;
     GLTexture m_del_texture;
     GLTexture m_del_hovered_texture;
     GLTexture m_move_front_hovered_texture;
@@ -1218,6 +1226,7 @@ public:
     // Starts loading the printer's logo texture, or sends the levels compressed since; false when
     // there is no logo to draw.
     bool load_logo_texture();
+    static bool load_logo_texture(GLTexture& texture, const std::string& filename);
 
     void show_cali_texture(bool show = true);
     void init_cali_texture_info();

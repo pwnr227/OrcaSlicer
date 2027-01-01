@@ -17,6 +17,10 @@
 #include <vector>
 
 namespace Slic3r {
+
+class Preset;
+class PresetBundle;
+
 namespace GUI {
 
 class GLCanvas3D;
@@ -168,6 +172,11 @@ public:
     void render(GLCanvas3D& canvas, const Transform3d& view_matrix, const Transform3d& projection_matrix, bool bottom, float scale_factor, bool show_axes);
 
     void on_change_color_mode(bool is_dark);
+
+    // The bed model (STL) and bed picture that come with a printer, empty when there is none. The model
+    // may come from a preset the printer inherits from, as long as that one has the same bed shape.
+    static std::string printer_model_filename(PresetBundle& bundle, const Preset& printer, const Pointfs& shape);
+    static std::string printer_texture_filename(PresetBundle& bundle, const Preset& printer);
 
 private:
     //BBS: add partplate related logic

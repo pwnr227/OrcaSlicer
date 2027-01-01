@@ -21941,18 +21941,8 @@ void Plater::update_flush_volume_matrix(size_t old_nozzle_size, size_t new_nozzl
 void Plater::set_bed_shape() const
 {
     std::string texture_filename;
-    auto bundle = wxGetApp().preset_bundle;
-    if (bundle != nullptr) {
-        const Preset* curr = &bundle->printers.get_selected_preset();
-        if (curr->is_system)
-            texture_filename = PresetUtils::system_printer_bed_texture(*curr);
-        else {
-            auto *printer_model = curr->config.opt<ConfigOptionString>("printer_model");
-            if (printer_model != nullptr && ! printer_model->value.empty()) {
-                texture_filename = bundle->get_texture_for_printer_model(printer_model->value);
-            }
-        }
-    }
+    if (PresetBundle* bundle = wxGetApp().preset_bundle; bundle != nullptr)
+        texture_filename = Bed3D::printer_texture_filename(*bundle, bundle->printers.get_selected_preset());
     const ConfigOptionPoints *bed_exclude_area = p->config->option<ConfigOptionPoints>("bed_exclude_area");
     set_bed_shape(p->config->option<ConfigOptionPoints>("printable_area")->values,
         //BBS: add bed exclude areas

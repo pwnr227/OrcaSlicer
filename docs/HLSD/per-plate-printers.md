@@ -105,14 +105,18 @@ project's included), so beds of different sizes or origins never overlap. Changi
 moves each plate, with its objects, to its new place; a bed that changes size re-centers the
 plate's objects, as a printer change does.
 
+As with the project's printer, only the selected plate shows its printer's 3D bed model and bed
+picture. `PlateBed` names both files and the plate keeps its own `Bed3D`, which loads the model
+when it is first drawn.
+
 `refresh_plate_beds()` runs when a plate's presets change, when the project's bed changes
 (from `set_shapes()`), after a project is loaded and after undo/redo. In the last two the
 objects are already where the saved layout put them, so the plates are moved without them.
 
 ## Limitations
 
-- The 3D bed model and axes, the printer logo and the bed type textures belong to the project's
-  printer, and are not drawn on a plate with its own printer.
+- Bambu's bed type textures belong to the project's printer, and are not drawn on a plate with its
+  own printer.
 - "Arrange all" lays out objects on the project's bed for every plate; arrange a plate with its
   own printer from its plate toolbar.
 - The Device tab, AMS mapping and the dialogs that send through a printer agent or the Bambu

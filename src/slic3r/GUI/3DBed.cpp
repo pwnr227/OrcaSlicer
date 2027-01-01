@@ -456,33 +456,38 @@ BoundingBoxf3 Bed3D::calc_extended_bounding_box() const
 // return the print bed model.
 std::tuple<Bed3D::Type, std::string, std::string> Bed3D::detect_type(const Pointfs& shape)
 {
-    auto bundle = wxGetApp().preset_bundle;
-    if (bundle != nullptr) {
-        const Preset* curr = &bundle->printers.get_selected_preset();
-        while (curr != nullptr) {
-            if (curr->config.has("printable_area")) {
-                std::string texture_filename, model_filename;
-                if (shape == make_counter_clockwise(dynamic_cast<const ConfigOptionPoints*>(curr->config.option("printable_area"))->values)) {
-                    if (curr->is_system)
-                        model_filename = PresetUtils::system_printer_bed_model(*curr);
-                    else {
-                        auto *printer_model = curr->config.opt<ConfigOptionString>("printer_model");
-                        if (printer_model != nullptr && ! printer_model->value.empty()) {
-                            model_filename = bundle->get_stl_model_for_printer_model(printer_model->value);
-                        }
-                    }
-                    //std::string model_filename = PresetUtils::system_printer_bed_model(*curr);
-                    //std::string texture_filename = PresetUtils::system_printer_bed_texture(*curr);
-                    if (!model_filename.empty())
-                        return { Type::System, model_filename, texture_filename };
-                }
-            }
-
-            curr = bundle->printers.get_preset_parent(*curr);
-        }
-    }
+    if (PresetBundle* bundle = wxGetApp().preset_bundle; bundle != nullptr)
+        if (std::string model_filename = printer_model_filename(*bundle, bundle->printers.get_selected_preset(), shape); !model_filename.empty())
+            return { Type::System, model_filename, {} };
 
     return { Type::Custom, {}, {} };
+}
+
+std::string Bed3D::printer_model_filename(PresetBundle& bundle, const Preset& printer, const Pointfs& shape)
+{
+    for (const Preset* curr = &printer; curr != nullptr; curr = bundle.printers.get_preset_parent(*curr)) {
+        const auto* area = curr->config.option<ConfigOptionPoints>("printable_area");
+        if (area == nullptr || shape != make_counter_clockwise(area->values))
+            continue;
+        std::string model_filename;
+        if (curr->is_system)
+            model_filename = PresetUtils::system_printer_bed_model(*curr);
+        else if (const auto* printer_model = curr->config.option<ConfigOptionString>("printer_model");
+                 printer_model != nullptr && !printer_model->value.empty())
+            model_filename = bundle.get_stl_model_for_printer_model(printer_model->value);
+        if (!model_filename.empty())
+            return model_filename;
+    }
+    return {};
+}
+
+std::string Bed3D::printer_texture_filename(PresetBundle& bundle, const Preset& printer)
+{
+    if (printer.is_system)
+        return PresetUtils::system_printer_bed_texture(printer);
+    const auto* printer_model = printer.config.option<ConfigOptionString>("printer_model");
+    return printer_model == nullptr || printer_model->value.empty() ? std::string() :
+                                                                     bundle.get_texture_for_printer_model(printer_model->value);
 }
 
 void Bed3D::render_axes()

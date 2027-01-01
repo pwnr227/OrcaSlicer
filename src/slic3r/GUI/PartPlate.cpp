@@ -1920,9 +1920,15 @@ void PartPlate::render_logo_texture(GLTexture &logo_texture, GLModel& logo_buffe
 
 void PartPlate::render_logo(bool bottom, bool render_cali)
 {
-	// Orca: the logo and bed-type textures belong to the project's printer, not to this plate's own.
-	if (has_printer_override())
+	// Orca: the logo and bed-type textures below belong to the project's printer.
+	if (has_printer_override()) {
+		if (!m_override_bed || m_override_bed->texture_filename.empty() || !m_logo_triangles.is_initialized())
+			return;
+		GLTexture& texture = m_partplate_list->m_override_logo_textures[m_override_bed->texture_filename];
+		if (PartPlateList::load_logo_texture(texture, m_override_bed->texture_filename))
+			render_logo_texture(texture, m_logo_triangles, bottom);
 		return;
+	}
 
 	if (!m_partplate_list->render_bedtype_logo) {
 		// render third-party printer texture logo
@@ -4412,6 +4418,10 @@ PlateBed PlateBed::from_printer_config(const DynamicPrintConfig& printer_config)
         bed.height_to_lid = float(lid->value);
     if (const auto* rod = printer_config.option<ConfigOptionFloat>("extruder_clearance_height_to_rod"))
         bed.height_to_rod = float(rod->value);
+    if (const auto* model = printer_config.option<ConfigOptionString>("bed_custom_model"))
+        bed.model_filename = model->value;
+    if (const auto* texture = printer_config.option<ConfigOptionString>("bed_custom_texture"))
+        bed.texture_filename = texture->value;
     if (!bed.shape.empty())
         bed.extents = get_extents(bed.shape);
     bed.width = int(bed.extents.size().x());
@@ -6354,6 +6364,7 @@ void PartPlateList::generate_icon_textures()
 void PartPlateList::release_icon_textures()
 {
 	m_logo_texture.reset();
+	m_override_logo_textures.clear();
 	m_del_texture.reset();
 	m_del_hovered_texture.reset();
     m_move_front_hovered_texture.reset();
@@ -7158,9 +7169,14 @@ void PartPlateList::place_plate(PartPlate* plate, Vec3d origin, bool with_instan
 
 void PartPlateList::shape_plate(PartPlate* plate, const Vec2d& position)
 {
-	if (const std::optional<PlateBed>& bed = plate->override_bed())
+	if (const std::optional<PlateBed>& bed = plate->override_bed()) {
 		plate->set_shape(bed->shape, bed->exclude_areas, bed->extruder_areas, bed->extruder_heights, position, bed->height_to_lid, bed->height_to_rod);
-	else
+		if (plate->m_override_bed_model == nullptr)
+			plate->m_override_bed_model = std::make_unique<Bed3D>();
+		// "Custom", as the model is given here instead of looked up from the project's printer.
+		plate->m_override_bed_model->set_shape(bed->shape, bed->printable_height, bed->extruder_areas, bed->extruder_heights,
+			bed->model_filename, true, position);
+	} else
 		plate->set_shape(m_shape, m_exclude_areas, m_extruder_areas, m_extruder_heights, position, m_height_to_lid, m_height_to_rod);
 }
 
@@ -7169,10 +7185,25 @@ bool PartPlateList::has_plate_printer_overrides() const
 	return std::any_of(m_plate_list.begin(), m_plate_list.end(), [](const PartPlate* plate) { return plate->has_printer_override(); });
 }
 
+// The name as the texture keeps it, or empty when the file cannot be used.
+static std::string checked_logo_texture_filename(std::string texture_filename)
+{
+    if (texture_filename.empty())
+        return texture_filename;
+    boost::system::error_code ec; // so the exists call does not throw (e.g. after a permission problem)
+    if ((!boost::algorithm::iends_with(texture_filename, ".png") && !boost::algorithm::iends_with(texture_filename, ".svg")) ||
+        !boost::filesystem::exists(texture_filename, ec)) {
+        BOOST_LOG_TRIVIAL(error) << "Unable to load bed texture: " << texture_filename;
+        return {};
+    }
+    Utils::slash_to_back_slash(texture_filename);
+    return texture_filename;
+}
+
 void PartPlateList::refresh_plate_beds(bool move_instances)
 {
 	// The printer presets live in the GUI's preset bundle; the CLI has none and keeps the project's bed.
-	const PresetBundle* bundle = m_plater != nullptr ? wxGetApp().preset_bundle : nullptr;
+	PresetBundle* bundle = m_plater != nullptr ? wxGetApp().preset_bundle : nullptr;
 	if (bundle == nullptr && has_plate_printer_overrides())
 		BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << ": plates name their own printer presets, which are applied only in the GUI";
 	BoundingBoxf extents = m_shape.empty() ? BoundingBoxf() : get_extents(m_shape);
@@ -7185,6 +7216,11 @@ void PartPlateList::refresh_plate_beds(bool move_instances)
 			PlateBed bed = PlateBed::from_printer_config(printer->config);
 			if (bed.shape.size() < 3 || bed.width <= 0 || bed.depth <= 0)
 				continue;
+			if (bed.model_filename.empty())
+				bed.model_filename = Bed3D::printer_model_filename(*bundle, *printer, bed.shape);
+			if (bed.texture_filename.empty())
+				bed.texture_filename = Bed3D::printer_texture_filename(*bundle, *printer);
+			bed.texture_filename = checked_logo_texture_filename(bed.texture_filename);
 			extents.merge(bed.extents);
 			plate->m_override_bed = std::move(bed);
 			any_override = true;
@@ -8330,17 +8366,7 @@ bool PartPlateList::set_shapes(const Pointfs              &shape,
 
 void PartPlateList::update_logo_texture_filename(const std::string &texture_filename)
 {
-    auto check_texture = [](const std::string &texture) {
-        boost::system::error_code ec; // so the exists call does not throw (e.g. after a permission problem)
-        return !texture.empty() && (boost::algorithm::iends_with(texture, ".png") || boost::algorithm::iends_with(texture, ".svg")) && boost::filesystem::exists(texture, ec);
-    };
-    if (!texture_filename.empty() && !check_texture(texture_filename)) {
-		m_logo_texture_filename = "";
-        BOOST_LOG_TRIVIAL(error) << "Unable to load bed texture: " << texture_filename;
-    } else {
-        m_logo_texture_filename = texture_filename;
-        Utils::slash_to_back_slash(m_logo_texture_filename);
-    }
+    m_logo_texture_filename = checked_logo_texture_filename(texture_filename);
 }
 
 /*slice related functions*/
@@ -9323,34 +9349,39 @@ bool PartPlateList::load_next_bedtype_texture()
 
 bool PartPlateList::load_logo_texture()
 {
-	if (m_logo_texture_filename.empty()) {
-		m_logo_texture.reset();
+	return load_logo_texture(m_logo_texture, m_logo_texture_filename);
+}
+
+bool PartPlateList::load_logo_texture(GLTexture& texture, const std::string& filename)
+{
+	if (filename.empty()) {
+		texture.reset();
 		return false;
 	}
 
-	if (m_logo_texture.get_id() != 0 && m_logo_texture.get_source() == m_logo_texture_filename) {
-		if (m_logo_texture.unsent_compressed_data_available())
+	if (texture.get_id() != 0 && texture.get_source() == filename) {
+		if (texture.unsent_compressed_data_available())
 			// sends to gpu the already available compressed levels of the main texture
-			m_logo_texture.send_compressed_data_to_gpu();
+			texture.send_compressed_data_to_gpu();
 		return true;
 	}
 
-	m_logo_texture.reset();
+	texture.reset();
 	// starts generating the main texture, compression will run asynchronously
-	if (boost::algorithm::iends_with(m_logo_texture_filename, ".svg")) {
-		if (!m_logo_texture.load_from_svg_file(m_logo_texture_filename, true, true, true, logo_texture_size())) {
-			BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(": load logo texture from %1% failed!") % m_logo_texture_filename;
+	if (boost::algorithm::iends_with(filename, ".svg")) {
+		if (!texture.load_from_svg_file(filename, true, true, true, logo_texture_size())) {
+			BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(": load logo texture from %1% failed!") % filename;
 			return false;
 		}
 	}
-	else if (boost::algorithm::iends_with(m_logo_texture_filename, ".png")) {
-		if (!m_logo_texture.load_from_file(m_logo_texture_filename, true, GLTexture::MultiThreaded, true)) {
-			BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(": load logo texture from %1% failed!") % m_logo_texture_filename;
+	else if (boost::algorithm::iends_with(filename, ".png")) {
+		if (!texture.load_from_file(filename, true, GLTexture::MultiThreaded, true)) {
+			BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(": load logo texture from %1% failed!") % filename;
 			return false;
 		}
 	}
 	else {
-		BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(": can not load logo texture from %1%, unsupported format") % m_logo_texture_filename;
+		BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(": can not load logo texture from %1%, unsupported format") % filename;
 		return false;
 	}
 	return true;
