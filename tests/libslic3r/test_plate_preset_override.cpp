@@ -208,3 +208,12 @@ TEST_CASE("A plate without a usable printer connection is not sent", "[PlatePres
     CHECK(no_address.status == PlateSendStatus::NoConnection);
     CHECK(plate_send_error(no_address).find("No Address") != std::string::npos);
 }
+
+TEST_CASE("Plates for another machine than the project's are recognised", "[PlatePresetOverride]")
+{
+    SendFixture f;
+    CHECK_FALSE(uses_other_machines(f.bundle, {}));
+    CHECK_FALSE(uses_other_machines(f.bundle, { {}, { "Voron 0.4", {} }, { "Voron 0.6", {} } }));
+    CHECK(uses_other_machines(f.bundle, { {}, { "Centauri", {} } }));
+    CHECK(uses_other_machines(f.bundle, { { "Missing Printer", {} } }));
+}

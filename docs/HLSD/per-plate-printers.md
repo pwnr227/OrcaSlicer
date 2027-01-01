@@ -66,8 +66,9 @@ same host type, address and key, as the nozzle sizes of one printer do.
 - Nothing is sent, and the reason is shown, when the printer preset is missing or has no address,
   when the plate was not sliced for that printer, or when the plates sent together are for
   different machines. The Farm tab sends such plates, each to its own printer.
-- The Device tab is not opened after an upload to another machine than the project's, because it
-  would show the wrong printer.
+- The Device tab shows only the project's printer. While any plate is for another machine, the Farm
+  tab takes its place, and whatever opens the Device tab opens Farm. Device returns when all plates
+  are for the project's printer. A Bambu project printer keeps Device, which Farm cannot replace.
 
 ## Plate layout
 

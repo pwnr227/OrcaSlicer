@@ -28,6 +28,7 @@
 #include "slic3r/GUI/ReleaseNote.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include <vector>
+#include "libslic3r/PlatePresetOverride.hpp"
 #include "libslic3r/PublishSettings.hpp"
 #include "libslic3r/Config.hpp"
 #include "slic3r/GUI/Widgets/StateColor.hpp"
@@ -610,8 +611,16 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
     });
 
     //BBS
+    // Farm fork: plates and printers change in many ways (undo, loading, editing a connection), so the
+    // result is compared when the app is idle rather than after each of them.
+    Bind(wxEVT_IDLE, [this](wxIdleEvent& evt) {
+        evt.Skip();
+        update_farm_replaces_device();
+    });
+
     Bind(EVT_SELECT_TAB, [this](wxCommandEvent& evt) {
-        m_tabpanel->SelectPageByName(evt.GetString());
+        const bool farm = evt.GetString() == TAB_ID_MONITOR && farm_replaces_device();
+        m_tabpanel->SelectPageByName(farm ? wxString(TAB_ID_FARM) : evt.GetString());
     });
 
     Bind(EVT_SYNC_CLOUD_PRESET, &MainFrame::on_select_default_preset, this);
@@ -860,7 +869,8 @@ bool MainFrame::handle_global_shortcut(const KeyChord& chord)
     case Shortcut::GoToPreview: m_tabpanel->SelectPageByName(TAB_ID_PREVIEW); break;
     case Shortcut::GoToDevice:
         if (!m_tabpanel->SelectPageByName(TAB_ID_MONITOR))
-            m_tabpanel->SelectPageByName(TAB_ID_MONITOR_WEB);
+            if (!m_tabpanel->SelectPageByName(TAB_ID_MONITOR_WEB))
+                m_tabpanel->SelectPageByName(TAB_ID_FARM);
         break;
     case Shortcut::GoToMultiDevice: m_tabpanel->SelectPageByName(TAB_ID_MULTI_DEVICE); break;
     case Shortcut::GoToProject:     m_tabpanel->SelectPageByName(TAB_ID_PROJECT); break;
@@ -1664,10 +1674,54 @@ void MainFrame::init_tabpanel() {
 }
 
 // SoftFever
+void MainFrame::update_farm_replaces_device()
+{
+    if (wxGetApp().is_closing() || m_plater == nullptr || m_plater->is_loading_project() || wxGetApp().preset_bundle == nullptr ||
+        m_farm_page == nullptr || !m_farm_page->in_book())
+        return;
+
+    std::vector<PlatePresetOverride> plates;
+    PartPlateList                   &list = m_plater->get_partplate_list();
+    for (int i = 0; i < list.get_plate_count(); ++i)
+        if (const PartPlate *plate = list.get_plate(i); plate != nullptr && plate->has_printer_override())
+            plates.push_back(plate->preset_override());
+
+    const bool replaces = !plates.empty() && uses_other_machines(*wxGetApp().preset_bundle, plates);
+    if (replaces == m_farm_replaces_device)
+        return;
+    m_farm_replaces_device = replaces;
+    show_device(m_should_use_native);
+}
+
 void MainFrame::show_device(bool should_use_native) {
     auto idx = -1;
 
     const bool use_printer_agents = wxGetApp().app_config->get_bool("use_printer_agents");
+
+    m_should_use_native = should_use_native;
+    m_native_device_tab = wxGetApp().preset_bundle != nullptr && wxGetApp().preset_bundle->use_bbl_device_tab();
+    if (farm_replaces_device()) {
+        const wxString selected = m_tabpanel->GetSelectedPageName();
+        if (selected == TAB_ID_MONITOR || selected == TAB_ID_MONITOR_WEB)
+            m_tabpanel->SelectPageByName(TAB_ID_FARM);
+
+        auto remove = [this](wxWindow *page) {
+            if (const int i = m_tabpanel->FindPage(page); i != wxNOT_FOUND) {
+                page->Show(false);
+                m_tabpanel->RemovePage(i);
+            }
+        };
+        remove(m_printer_view_page);
+        remove(m_monitor_page);
+        if (!use_printer_agents) {
+            // As below for a printer without the Bambu device tab.
+            remove(m_calibration_page);
+            remove(m_multi_machine_page);
+        }
+        fit_tab_labels();
+        m_plugin_pages.relayout();
+        return;
+    }
 
     // The web Device page is the extra tab printer-agents mode shows alongside the native one.
     // Printers that drive the native Bambu device tab have nothing to put in it, so they don't
@@ -4370,6 +4424,8 @@ void MainFrame::select_tab(const wxString& id/* = wxString()*/)
         //BBS GUI refactor: remove unused layout new/dlg
         //size_t new_selection = tab == (size_t)(-1) ? m_last_selected_tab : (m_layout == ESettingsLayout::Dlg && tab != 0) ? tab - 1 : tab;
         wxString new_selection = id.empty() ? m_last_selected_tab : id;
+        if (new_selection == TAB_ID_MONITOR && farm_replaces_device())
+            new_selection = TAB_ID_FARM;
 
         if (m_tabpanel->GetSelectedPageName() != new_selection)
             m_tabpanel->SelectPageByName(new_selection);

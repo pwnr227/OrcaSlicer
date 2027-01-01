@@ -496,6 +496,10 @@ public:
 
     //SoftFever
     void show_device(bool should_use_native);
+    // Farm fork: while plates are for different machines the Farm tab takes the Device tab's place, as
+    // Device shows only the project's printer. A Bambu printer keeps Device, which Farm cannot replace.
+    bool farm_replaces_device() const { return m_farm_replaces_device && !m_native_device_tab; }
+    void update_farm_replaces_device();
     void fit_tab_labels(); // ORCA
     // True while either of the two tabs backed by m_plater is selected.
     bool is_prepare_or_preview_tab() const;
@@ -531,6 +535,9 @@ public:
     //AuxiliaryPanel*       m_auxiliary{ nullptr };
     LazyPage<MultiMachinePage>* m_multi_machine_page{ nullptr };
     LazyPage<FarmPage>* m_farm_page{ nullptr };
+    bool m_farm_replaces_device{ false };
+    bool m_should_use_native{ false }; // what show_device() was last told
+    bool m_native_device_tab{ false }; // the project's printer is a Bambu printer with the native Device tab
     LazyPage<ProjectPanel>* m_project_page{ nullptr };
 
     LazyPage<CalibrationPanel>* m_calibration_page{ nullptr };

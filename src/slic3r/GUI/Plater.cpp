@@ -21310,8 +21310,10 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
 
         config->set_bool("open_device_tab_post_upload", pDlg->switch_to_device_tab());
         // PrintHostUpload upload_data;
-        // Orca: the Device tab shows the project's printer, so it is not opened for another one.
-        upload_job.switch_to_device_tab    = pDlg->switch_to_device_tab() && target->project_machine;
+        // Orca: the Device tab shows the project's printer, so it is not opened for another one. The
+        // Farm tab, when it has taken the Device tab's place, shows them all.
+        upload_job.switch_to_device_tab    = pDlg->switch_to_device_tab() &&
+                                          (target->project_machine || p->main_frame->farm_replaces_device());
         upload_job.upload_data.upload_path = pDlg->filename();
         upload_job.upload_data.post_action = pDlg->post_action();
         upload_job.upload_data.group       = pDlg->group();

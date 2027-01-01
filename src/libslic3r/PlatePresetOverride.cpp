@@ -1,5 +1,6 @@
 #include "PlatePresetOverride.hpp"
 
+#include <algorithm>
 #include <set>
 #include <string>
 #include <vector>
@@ -150,6 +151,17 @@ bool is_same_machine(const Preset &a, const Preset &b)
            // One address can serve several printers, each with its own key or serial number.
            text(a, "printhost_apikey") == text(b, "printhost_apikey") &&
            text(a, "flashforge_serial_number") == text(b, "flashforge_serial_number");
+}
+
+bool uses_other_machines(const PresetBundle &bundle, const std::vector<PlatePresetOverride> &plates)
+{
+    const Preset &project = bundle.printers.get_edited_preset();
+    return std::any_of(plates.begin(), plates.end(), [&](const PlatePresetOverride &plate) {
+        if (plate.printer.empty())
+            return false;
+        const Preset *printer = find_plate_printer_preset(bundle, plate.printer);
+        return printer == nullptr || !is_same_machine(*printer, project);
+    });
 }
 
 PlateSendTarget find_plate_send_target(const PresetBundle &bundle, const std::vector<PlatePresetOverride> &plates)

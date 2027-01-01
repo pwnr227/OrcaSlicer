@@ -95,6 +95,9 @@ struct PlateSendTarget
 // as for presets of several nozzle sizes.
 bool is_same_machine(const Preset &a, const Preset &b);
 
+// Whether any of the plates is for another machine than the project's printer.
+bool uses_other_machines(const PresetBundle &bundle, const std::vector<PlatePresetOverride> &plates);
+
 // The machine for the plates sent together. The project's printer is not checked for a connection,
 // as some of the ways to send to it do not use the one in its preset.
 PlateSendTarget find_plate_send_target(const PresetBundle &bundle, const std::vector<PlatePresetOverride> &plates);
