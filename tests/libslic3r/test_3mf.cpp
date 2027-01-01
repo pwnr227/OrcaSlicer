@@ -2759,6 +2759,8 @@ TEST_CASE("Per-plate printer and process presets survive a 3MF round-trip", "[3m
     plates[1]->printer_preset_override = printer;
     plates[1]->process_preset_override = process;
     plates[2]->process_preset_override = process;
+    const std::string edits = "{\"filename_format\":\"a \\\"b\\\" & <c>\",\"wall_loops\":\"7\"}";
+    plates[1]->process_edits = edits;
 
     DynamicPrintConfig config;
     const std::string  path = (temporary_dir.path() / "plate_presets.3mf").string();
@@ -2783,8 +2785,11 @@ TEST_CASE("Per-plate printer and process presets survive a 3MF round-trip", "[3m
                                      &project_presets, &is_bbl_3mf, &is_orca_3mf, &file_version, nullptr,
                                      LoadStrategy::LoadModel | LoadStrategy::LoadConfig);
     std::vector<std::pair<std::string, std::string>> overrides;
-    for (const PlateData *plate : reloaded)
+    std::vector<std::string>                         reloaded_edits;
+    for (const PlateData *plate : reloaded) {
         overrides.emplace_back(plate->printer_preset_override, plate->process_preset_override);
+        reloaded_edits.push_back(plate->process_edits);
+    }
     release_PlateData_list(reloaded);
     for (Preset *preset : project_presets)
         delete preset;
@@ -2794,4 +2799,5 @@ TEST_CASE("Per-plate printer and process presets survive a 3MF round-trip", "[3m
     CHECK(overrides[0] == std::make_pair(std::string(), std::string()));
     CHECK(overrides[1] == std::make_pair(printer, process));
     CHECK(overrides[2] == std::make_pair(std::string(), process));
+    CHECK(reloaded_edits == std::vector<std::string>{ std::string(), edits, std::string() });
 }

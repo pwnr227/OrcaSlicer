@@ -463,6 +463,10 @@ void ParamsPanel::create_layout()
         m_left_sizer->Add(m_tab_print_plate, 0, wxEXPAND);
     }
 
+    if (m_tab_print_plate_process) {
+        m_left_sizer->Add(m_tab_print_plate_process, 0, wxEXPAND);
+    }
+
     if (m_tab_print_object) {
         m_left_sizer->Add( m_tab_print_object, 0, wxEXPAND );
     }
@@ -554,6 +558,7 @@ void ParamsPanel::refresh_tabs()
         }
     if (m_top_panel) {
         m_tab_print_plate = wxGetApp().get_plate_tab();
+        m_tab_print_plate_process = wxGetApp().get_plate_process_tab();
         m_tab_print_object = wxGetApp().get_model_tab();
         m_tab_print_part = wxGetApp().get_model_tab(true);
         m_tab_print_layer = wxGetApp().get_layer_tab();
@@ -620,7 +625,7 @@ void ParamsPanel::set_active_tab(wxPanel* tab)
 
     if (cur_tab == nullptr) {
         if (!m_mode_region->GetValue()) {
-            cur_tab = (Tab*) m_tab_print;
+            cur_tab = (Tab*) process_tab();
         } else if (m_tab_print_part && ((TabPrintModel*) m_tab_print_part)->has_model_config()) {
             cur_tab = (Tab*) m_tab_print_part;
         } else if (m_tab_print_layer && ((TabPrintModel*)m_tab_print_layer)->has_model_config()) {
@@ -650,6 +655,7 @@ void ParamsPanel::set_active_tab(wxPanel* tab)
             {m_tab_print_part, m_staticline_print_part},
             {m_tab_print_layer, nullptr},
             {m_tab_print_plate, nullptr},
+            {m_tab_print_plate_process, nullptr},
             {m_tab_filament, m_staticline_filament},
             {m_tab_printer, m_staticline_printer}})) {
         if (!t.first) continue;
@@ -672,7 +678,32 @@ void ParamsPanel::set_active_tab(wxPanel* tab)
     } else {
         if (tab_print)
             tab_print->toggle_line("print_flow_ratio", false, -1, process_flow_ratio_reason);
+        if (cur_tab == m_tab_print_plate_process)
+            cur_tab->toggle_line("print_flow_ratio", false, -1, process_flow_ratio_reason);
     }
+}
+
+wxPanel* ParamsPanel::process_tab() const
+{
+    auto plate_process = dynamic_cast<TabPrintPlateProcess*>(m_tab_print_plate_process);
+    return plate_process != nullptr && plate_process->is_active() ? m_tab_print_plate_process : m_tab_print;
+}
+
+void ParamsPanel::sync_with_plate()
+{
+    auto plate_process = dynamic_cast<TabPrintPlateProcess*>(m_tab_print_plate_process);
+    // A page is built while the panel is shown, and a field is edited before its value is taken over.
+    if (plate_process == nullptr || m_current_tab == nullptr || !IsShownOnScreen())
+        return;
+    if (plate_process->sync_with_plate()) {
+        // The settings of the plate, objects, parts and layers are laid over the process.
+        for (wxPanel* tab : {m_tab_print_plate, m_tab_print_object, m_tab_print_part, m_tab_print_layer})
+            if (auto model_tab = dynamic_cast<TabPrintModel*>(tab); model_tab != nullptr && model_tab->has_model_config())
+                model_tab->reload_base_config();
+    }
+    if ((m_current_tab == m_tab_print || m_current_tab == m_tab_print_plate_process) && m_current_tab != process_tab() &&
+        !m_mode_region->GetValue())
+        set_active_tab(nullptr);
 }
 
 bool ParamsPanel::is_active_and_shown_tab(wxPanel* tab)
@@ -730,7 +761,7 @@ void ParamsPanel::msw_rescale()
     {
         m_mode_view->Rescale();
     }
-    for (auto tab : {m_tab_print, m_tab_print_plate, m_tab_print_object, m_tab_print_part, m_tab_print_layer, m_tab_filament, m_tab_printer}) {
+    for (auto tab : {m_tab_print, m_tab_print_plate, m_tab_print_plate_process, m_tab_print_object, m_tab_print_part, m_tab_print_layer, m_tab_filament, m_tab_printer}) {
         if (tab) dynamic_cast<Tab*>(tab)->msw_rescale();
     }
     //((Button*)m_export_to_file)->Rescale();

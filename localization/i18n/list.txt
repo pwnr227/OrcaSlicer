@@ -327,7 +327,7 @@ src/slic3r/GUI/BBLStatusBar.cpp
 src/slic3r/GUI/BeltPurgeTower.cpp
 src/slic3r/GUI/BaseTransparentDPIFrame.cpp
 src/slic3r/GUI/CloneDialog.cpp
-src/slic3r/GUI/DuplicatePrinterDialog.cpp
+src/slic3r/GUI/PresetNameDialog.cpp
 src/slic3r/GUI/ColorDecomposeDialog.cpp
 src/slic3r/GUI/ColorDecomposeSupport.cpp
 src/slic3r/GUI/ColorPickerDialog.cpp

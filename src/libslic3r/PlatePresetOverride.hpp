@@ -62,10 +62,26 @@ PlatePresetOverrideStatus check_plate_preset_override(const PresetBundle       &
 // config, and returns the check result. `full_config` is changed only when the result is Ok.
 // Precedence follows PresetBundle::full_fff_config(): process < filament < printer < project, so
 // project-level keys are never replaced and a process override does not replace filament or
-// printer keys.
+// printer keys. `process_edits` holds the process settings changed for this plate only.
 PlatePresetOverrideStatus apply_plate_preset_override(const PresetBundle       &bundle,
                                                       const PlatePresetOverride &override_,
-                                                      DynamicPrintConfig       &full_config);
+                                                      DynamicPrintConfig       &full_config,
+                                                      const DynamicPrintConfig *process_edits = nullptr);
+
+// The process preset the plate's process settings start from: the one the plate names, or the
+// project's with its unsaved edits. Null when the plate has no override, or names a missing process.
+const Preset *plate_process_base(const PresetBundle &bundle, const PlatePresetOverride &override_);
+
+// Names of the visible process presets that are compatible with `printer`.
+std::vector<std::string> compatible_process_names(const PresetBundle &bundle, const Preset &printer);
+
+// Writes the values in `edits` over `config`. An entry of a vector that is nil in `edits` is kept.
+void apply_process_edits(DynamicPrintConfig &config, const DynamicPrintConfig &edits);
+
+// The plate's process edits as text for the project file, empty without edits. Loading leaves out
+// settings that are unknown to this version.
+std::string        store_process_edits(const DynamicPrintConfig &edits);
+DynamicPrintConfig load_process_edits(const std::string &text);
 
 // A user-facing message for a failed check, naming the preset. Empty for None and Ok.
 std::string plate_preset_override_error(PlatePresetOverrideStatus status, const PlatePresetOverride &override_);

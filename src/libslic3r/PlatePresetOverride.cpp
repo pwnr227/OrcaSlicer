@@ -1,6 +1,8 @@
 #include "PlatePresetOverride.hpp"
 
 #include <algorithm>
+#include <exception>
+#include <nlohmann/json.hpp>
 #include <set>
 #include <string>
 #include <vector>
@@ -51,6 +53,22 @@ template<class Skip> void overlay(DynamicPrintConfig &dst, const DynamicPrintCon
     }
 }
 
+// Sets `key` of `dst` to the value in `edits`, entry by entry where `edits` has nil entries.
+void apply_edit(DynamicPrintConfig &dst, const DynamicPrintConfig &edits, const std::string &key)
+{
+    const ConfigOption *edit = edits.option(key);
+    ConfigOption       *opt  = dst.option(key);
+    const auto         *edit_vec = dynamic_cast<const ConfigOptionVectorBase *>(edit);
+    auto               *opt_vec  = dynamic_cast<ConfigOptionVectorBase *>(opt);
+    if (edit_vec == nullptr || opt_vec == nullptr || !edit_vec->nullable()) {
+        dst.set_key_value(key, edit->clone());
+        return;
+    }
+    for (size_t i = 0; i < edit_vec->size() && i < opt_vec->size(); ++i)
+        if (!edit_vec->is_nil(i))
+            opt_vec->set_at(edit, i, i);
+}
+
 } // namespace
 
 const Preset *find_plate_printer_preset(const PresetBundle &bundle, const std::string &name)
@@ -89,7 +107,8 @@ PlatePresetOverrideStatus check_plate_preset_override(const PresetBundle       &
 
 PlatePresetOverrideStatus apply_plate_preset_override(const PresetBundle       &bundle,
                                                       const PlatePresetOverride &override_,
-                                                      DynamicPrintConfig       &full_config)
+                                                      DynamicPrintConfig       &full_config,
+                                                      const DynamicPrintConfig *process_edits)
 {
     const PlatePresetOverrideStatus status = check_plate_preset_override(bundle, override_, full_config);
     if (status != PlatePresetOverrideStatus::Ok)
@@ -97,19 +116,80 @@ PlatePresetOverrideStatus apply_plate_preset_override(const PresetBundle       &
 
     // project_config holds exactly the project-level keys; they keep the project's values.
     auto is_project_key = [&bundle](const std::string &key) { return bundle.project_config.has(key); };
+    auto is_not_process_key = [&](const std::string &key) {
+        return is_project_key(key) || printer_keys().count(key) != 0 || filament_keys().count(key) != 0;
+    };
 
     if (const Preset *process = find_plate_process_preset(bundle, override_.process); process != nullptr) {
-        overlay(full_config, process->config, Preset::print_options(), [&](const std::string &key) {
-            return is_project_key(key) || printer_keys().count(key) != 0 || filament_keys().count(key) != 0;
-        });
+        overlay(full_config, process->config, Preset::print_options(), is_not_process_key);
         full_config.set_key_value("print_settings_id", new ConfigOptionString(process->name));
     }
+
+    if (process_edits != nullptr)
+        for (const std::string &key : process_edits->keys())
+            if (!is_not_process_key(key))
+                apply_edit(full_config, *process_edits, key);
 
     if (const Preset *printer = find_plate_printer_preset(bundle, override_.printer); printer != nullptr) {
         overlay(full_config, printer->config, Preset::printer_options(), is_project_key);
         full_config.set_key_value("printer_settings_id", new ConfigOptionString(printer->name));
     }
     return status;
+}
+
+const Preset *plate_process_base(const PresetBundle &bundle, const PlatePresetOverride &override_)
+{
+    if (override_.empty())
+        return nullptr;
+    return override_.process.empty() ? &bundle.prints.get_edited_preset() : find_plate_process_preset(bundle, override_.process);
+}
+
+std::vector<std::string> compatible_process_names(const PresetBundle &bundle, const Preset &printer)
+{
+    std::vector<std::string>      names;
+    const PresetWithVendorProfile printer_with_vendor = bundle.printers.get_preset_with_vendor_profile(printer);
+    for (const Preset &process : bundle.prints)
+        if (process.is_visible && is_compatible_with_printer(bundle.prints.get_preset_with_vendor_profile(process), printer_with_vendor))
+            names.push_back(process.name);
+    return names;
+}
+
+void apply_process_edits(DynamicPrintConfig &config, const DynamicPrintConfig &edits)
+{
+    for (const std::string &key : edits.keys())
+        apply_edit(config, edits, key);
+}
+
+std::string store_process_edits(const DynamicPrintConfig &edits)
+{
+    if (edits.empty())
+        return {};
+    nlohmann::json values = nlohmann::json::object();
+    for (const std::string &key : edits.keys())
+        values[key] = edits.opt_serialize(key);
+    return values.dump(-1, ' ', true, nlohmann::json::error_handler_t::replace);
+}
+
+DynamicPrintConfig load_process_edits(const std::string &text)
+{
+    DynamicPrintConfig edits;
+    if (text.empty())
+        return edits;
+    const nlohmann::json values = nlohmann::json::parse(text, nullptr, false);
+    if (!values.is_object())
+        return edits;
+    const std::vector<std::string> &process_keys = Preset::print_options();
+    ConfigSubstitutionContext       substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
+    for (const auto &[key, value] : values.items()) {
+        if (!value.is_string() || std::find(process_keys.begin(), process_keys.end(), key) == process_keys.end())
+            continue;
+        try {
+            edits.set_deserialize(key, value.get<std::string>(), substitutions);
+        } catch (const std::exception &) {
+            edits.erase(key);
+        }
+    }
+    return edits;
 }
 
 std::string plate_preset_override_error(PlatePresetOverrideStatus status, const PlatePresetOverride &override_)

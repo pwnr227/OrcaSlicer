@@ -682,14 +682,11 @@ void PlateSettingsDialog::update_process_choices(const std::string& selected, bo
     m_process_names.emplace_back();
     int selection = 0;
     if (printer != nullptr) {
-        const PresetWithVendorProfile printer_with_vendor = bundle.printers.get_preset_with_vendor_profile(*printer);
-        for (const Preset& process : bundle.prints) {
-            if (!process.is_visible || !is_compatible_with_printer(bundle.prints.get_preset_with_vendor_profile(process), printer_with_vendor))
-                continue;
-            if (process.name == selected)
+        for (const std::string& process : compatible_process_names(bundle, *printer)) {
+            if (process == selected)
                 selection = int(m_process_names.size());
-            m_process_choice->Append(from_u8(process.name));
-            m_process_names.push_back(process.name);
+            m_process_choice->Append(from_u8(process));
+            m_process_names.push_back(process);
         }
     }
     if (selection == 0 && keep_unlisted && !selected.empty()) {

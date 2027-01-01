@@ -235,6 +235,8 @@ private:
     // of that printer (resolved by PartPlateList::refresh_plate_beds(); empty without a printer
     // override, or when the printer preset cannot be resolved).
     PlatePresetOverride     m_preset_override;
+    // Process settings changed for this plate only, on top of its process preset.
+    DynamicPrintConfig      m_process_edits;
     std::optional<PlateBed> m_override_bed;
 
     // SoftFever
@@ -369,7 +371,10 @@ public:
     // Orca: per-plate printer / process presets. Changing them invalidates the slice result;
     // the caller refreshes the plate layout with PartPlateList::refresh_plate_beds().
     const PlatePresetOverride& preset_override() const { return m_preset_override; }
+    // Drops the process edits, which belong to the previous presets.
     void set_preset_override(const PlatePresetOverride& preset_override);
+    const DynamicPrintConfig& process_edits() const { return m_process_edits; }
+    void set_process_edits(const DynamicPrintConfig& edits);
     bool has_printer_override() const { return !m_preset_override.printer.empty(); }
     // The bed of the plate's own printer, when it has one that resolves.
     const std::optional<PlateBed>& override_bed() const { return m_override_bed; }
@@ -778,7 +783,7 @@ public:
         std::vector<std::pair<int, int>>	objects_and_instances;
         std::vector<std::pair<int, int>>	instances_outside;
 
-        ar(m_plate_index, m_name, m_print_index, m_origin, m_width, m_depth, m_height, m_locked, m_selected, m_ready_for_slice, m_slice_result_valid, m_apply_invalid, m_printable, m_tmp_gcode_path, objects_and_instances, instances_outside, m_config, m_preset_override.printer, m_preset_override.process);
+        ar(m_plate_index, m_name, m_print_index, m_origin, m_width, m_depth, m_height, m_locked, m_selected, m_ready_for_slice, m_slice_result_valid, m_apply_invalid, m_printable, m_tmp_gcode_path, objects_and_instances, instances_outside, m_config, m_preset_override.printer, m_preset_override.process, m_process_edits);
 
         for (std::vector<std::pair<int, int>>::iterator it = objects_and_instances.begin(); it != objects_and_instances.end(); ++it)
             obj_to_instance_set.insert(std::pair(it->first, it->second));
@@ -798,7 +803,7 @@ public:
         for (std::set<std::pair<int, int>>::iterator it = obj_to_instance_set.begin(); it != obj_to_instance_set.end(); ++it)
             objects_and_instances.emplace_back(it->first, it->second);
 
-        ar(m_plate_index, m_name, m_print_index, m_origin, m_width, m_depth, m_height, m_locked, m_selected, m_ready_for_slice, m_slice_result_valid, m_apply_invalid, m_printable, m_tmp_gcode_path, objects_and_instances, instances_outside, m_config, m_preset_override.printer, m_preset_override.process);
+        ar(m_plate_index, m_name, m_print_index, m_origin, m_width, m_depth, m_height, m_locked, m_selected, m_ready_for_slice, m_slice_result_valid, m_apply_invalid, m_printable, m_tmp_gcode_path, objects_and_instances, instances_outside, m_config, m_preset_override.printer, m_preset_override.process, m_process_edits);
     }
     /*template<class Archive> void serialize(Archive& ar)
     {

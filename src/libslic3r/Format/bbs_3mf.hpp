@@ -120,6 +120,8 @@ struct PlateData
     // Orca: the printer / process presets the plate uses instead of the project's (empty: the project's).
     std::string     printer_preset_override;
     std::string     process_preset_override;
+    // Orca: the process settings changed for the plate only, see store_process_edits().
+    std::string     process_edits;
     std::vector<FilamentInfo> slice_filaments_info;
     // Mixed (virtual) filaments used by this plate; empty when no mixed filament is used.
     std::vector<PlateMixedFilamentInfo> mixed_filaments_info;

@@ -8816,6 +8816,12 @@ Tab* GUI_App::get_layer_tab()
     return model_tabs_list[2];
 }
 
+TabPrintPlateProcess* GUI_App::get_plate_process_tab()
+{
+    // Null while the tabs before it are being made.
+    return model_tabs_list.size() > 3 ? dynamic_cast<TabPrintPlateProcess*>(model_tabs_list[3]) : nullptr;
+}
+
 namespace
 {
 ConfigOptionMode saved_mode_from_string(const std::string& mode)

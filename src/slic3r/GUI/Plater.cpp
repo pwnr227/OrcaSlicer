@@ -301,7 +301,8 @@
 #include "StepMeshDialog.hpp"
 #include "FilamentMapDialog.hpp"
 #include "CloneDialog.hpp"
-#include "DuplicatePrinterDialog.hpp"
+#include "PresetNameDialog.hpp"
+#include "SavePresetDialog.hpp"
 #include "PurgeModeDialog.hpp"
 
 #include "DeviceCore/DevFilaSystem.h"
@@ -3722,10 +3723,26 @@ void Sidebar::duplicate_printer()
     // TRN Suggested name for the copy of a printer. %1% is the name of the original.
     name = format(_u8L("%1% copy"), name.empty() ? source : name);
     for (;;) {
-        DuplicatePrinterDialog dlg(wxGetApp().mainframe, source, name);
+        PresetNameDialog dlg(wxGetApp().mainframe, _L("Duplicate printer"),
+                             // TRN %1% is the name of a printer preset.
+                             format_wxstr(_L("This copies \"%1%\" with every nozzle size, its processes and the printer-specific filaments "
+                                             "that you have turned on. The copy no longer follows the built-in profile."),
+                                          source),
+                             _L("Name of the new printer"), name, [&bundle](const std::string &candidate) {
+                                 // Characters that separate names in lists of presets, or a preset from its printer.
+                                 static const char *separators = "@;,";
+
+                                 wxString   problem;
+                                 const bool valid = check_preset_name(bundle.printers, candidate, problem) == PresetNameStatus::Valid;
+                                 if (!valid)
+                                     return bundle.printers.find_preset(candidate, false) != nullptr ?
+                                                _L("A printer with this name already exists.") : problem;
+                                 return candidate.find_first_of(separators) != std::string::npos ?
+                                            format_wxstr(_L("The name can't contain any of these characters: %1%"), separators) : wxString();
+                             });
         if (dlg.ShowModal() != wxID_OK)
             return;
-        name = dlg.printer_name();
+        name = dlg.preset_name();
 
         std::string error;
         std::string created;
@@ -5746,8 +5763,11 @@ void Sidebar::jump_to_option(const std::string& opt_key, Preset::Type type, cons
     Tab* tab = get_tab_for_option(opt_key, type);
     if (!tab)
         return;
-    if (type == Preset::TYPE_PRINT && tab == wxGetApp().get_tab(type))
+    if (type == Preset::TYPE_PRINT && tab == wxGetApp().get_tab(type)) {
         wxGetApp().params_panel()->switch_to_global();
+        // The global process settings are the selected plate's when it has its own presets.
+        tab = get_tab_for_option(opt_key, type);
+    }
     tab->activate_option(opt_key, category);
 }
 
@@ -23337,6 +23357,17 @@ void Plater::set_plate_presets(int plate_index, const PlatePresetOverride &prese
     }
     if (new_bed)
         plate->set_bed_type(*bed_type);
+    update_project_dirty_from_presets();
+    set_plater_dirty(true);
+    update();
+}
+
+void Plater::set_plate_process_edits(int plate_index, const DynamicPrintConfig &edits)
+{
+    PartPlate *plate = p->partplate_list.get_plate(plate_index);
+    if (plate == nullptr || plate->process_edits() == edits)
+        return;
+    plate->set_process_edits(edits);
     update_project_dirty_from_presets();
     set_plater_dirty(true);
     update();

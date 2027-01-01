@@ -70,6 +70,26 @@ same host type, address and key, as the nozzle sizes of one printer do.
   tab takes its place, and whatever opens the Device tab opens Farm. Device returns when all plates
   are for the project's printer. A Bambu project printer keeps Device, which Farm cannot replace.
 
+## Process settings of a plate
+
+The sidebar shows the process settings of the selected plate. For a plate without an override
+that is the project's process, edited as always. For a plate with one, `TabPrintPlateProcess`
+takes the place of the project's tab: a header names the plate, its printer and its process, and
+the pages show that process.
+
+- A changed setting is kept with the plate (`PartPlate::process_edits()`), over its process preset,
+  and is saved in the project file as `orca_process_edits`. The preset and the other plates do not
+  change. `apply_plate_preset_override()` applies the edits after the process preset and before the
+  printer preset, limited to process settings.
+- The save button makes a process preset of them, which the plate then uses. Choosing another
+  printer or process for the plate drops the edits, as they belong to the previous presets.
+- A plate that names a printer but no process starts from the project's process, with its unsaved
+  changes.
+- Settings of objects, parts and layers are laid over the process settings of the selected plate.
+
+A plate and its settings change in many ways, such as selection, undo and saving a preset, so
+`ParamsPanel::sync_with_plate()` compares them when the app is idle.
+
 ## Plate layout
 
 Each plate is drawn and checked with its own bed: `PartPlateList::refresh_plate_beds()`

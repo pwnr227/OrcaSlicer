@@ -616,6 +616,8 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
     Bind(wxEVT_IDLE, [this](wxIdleEvent& evt) {
         evt.Skip();
         update_farm_replaces_device();
+        if (m_param_panel != nullptr && !wxGetApp().is_closing())
+            m_param_panel->sync_with_plate();
     });
 
     Bind(EVT_SELECT_TAB, [this](wxCommandEvent& evt) {
@@ -1975,6 +1977,7 @@ void MainFrame::create_preset_tabs()
     add_created_tab(new TabPrintObject(m_param_panel), "cog");
     add_created_tab(new TabPrintPart(m_param_panel), "cog");
     add_created_tab(new TabPrintLayer(m_param_panel), "cog");
+    add_created_tab(new TabPrintPlateProcess(m_param_panel), "cog");
     add_created_tab(new TabFilament(m_param_dialog->panel()), "spool");
     /* BBS work around to avoid appearance bug */
     //add_created_tab(new TabSLAPrint(m_param_panel));

@@ -45,6 +45,7 @@
 #include "ConfigManipulation.hpp"
 #include "OptionsGroup.hpp"
 #include "OptionStateRegistry.hpp"
+#include "libslic3r/PlatePresetOverride.hpp"
 #include "libslic3r/Preset.hpp"
 //BBS: GUI refactor
 #include "Notebook.hpp"
@@ -53,6 +54,7 @@
 #include "Widgets/CheckBox.hpp" // ORCA
 #include "Widgets/ComboBox.hpp"
 
+class Label;
 class TabCtrl;
 class ModeSwitchButton;
 class SwitchButton;
@@ -65,6 +67,7 @@ class ObjectBase;
 
 namespace GUI {
 
+class PartPlate;
 class TabPresetComboBox;
 class OG_CustomCtrl;
 
@@ -589,9 +592,15 @@ public:
 	void		update() override;
 	void		clear_pages() override;
 	bool 		supports_printer_technology(const PrinterTechnology tech) const override { return tech == ptFFF; }
+	// Whether the tab edits a whole process, rather than the settings of an object or a plate.
+	virtual bool	edits_whole_process() const { return m_type < Preset::TYPE_COUNT; }
 	// Column of the extruder's variant in the per-variant process vectors, as the extruder switch
 	// selects it; -1 when the printer has no such extruder variant.
 	int			extruder_variant_index(int extruder_id, NozzleVolumeType nozzle_type);
+
+protected:
+	// Passes the tab's settings to the plater after an update.
+	virtual void	propagate_config();
 
 private:
 	ogStaticText*	m_recommended_thin_wall_thickness_description_line = nullptr;
@@ -617,7 +626,18 @@ public:
 
 	bool has_key(std::string const &key);
 
+	// Loads the settings below the tab's own ones again.
+	void reload_base_config();
+
 protected:
+	// The settings the tab's own ones are laid over.
+	virtual const DynamicPrintConfig& base_config() const;
+	// The tab base_config() comes from: the process settings of the selected plate in place of the
+	// project's when the plate has its own.
+	Tab* parent_tab() const;
+	// Offers only the settings in m_keys and has the undo arrows remove a setting from the tab's own ones.
+	void setup_model_options();
+
 	virtual void    activate_selected_page(std::function<void()> throw_if_canceled) override;
 
 	virtual void    on_value_change(const std::string& opt_key, const boost::any& value) override;
@@ -686,6 +706,52 @@ public:
 protected:
 	virtual void    notify_changed(ObjectBase* object) override;
 	virtual void    update_custom_dirty(std::vector<std::string> &dirty_options, std::vector<std::string> &nonsys_options) override;
+};
+
+// The process settings of the selected plate, shown in place of the project's while the plate has its
+// own printer or process. Changes are kept with the plate, over its process preset. See
+// docs/HLSD/per-plate-printers.md.
+class TabPrintPlateProcess : public TabPrintModel
+{
+public:
+	TabPrintPlateProcess(ParamsPanel* parent);
+	~TabPrintPlateProcess() {}
+
+	void build() override;
+	bool edits_whole_process() const override { return true; }
+
+	// Whether the selected plate has process settings of its own to show.
+	bool is_active() const { return m_active; }
+	void msw_rescale() override;
+	// Follows the selected plate. Returns whether anything the tab shows has changed.
+	bool sync_with_plate();
+	// Has the next sync_with_plate() load the settings again.
+	void invalidate() { m_stale = true; }
+	// Adds the values of `keys` in `config` to the plate's own settings.
+	void apply_from_child(const DynamicPrintConfig &config, const std::vector<std::string> &keys);
+
+protected:
+	const DynamicPrintConfig& base_config() const override { return m_base; }
+	void notify_changed(ObjectBase *object) override;
+	void propagate_config() override {}
+
+private:
+	// The plate the tab shows, or null when it is gone or has other presets now.
+	PartPlate* shown_plate() const;
+	void update_header();
+	void select_process(int selection);
+	void save_process();
+	void reset_process();
+
+	bool                     m_active { false };
+	bool                     m_stale { false };
+	int                      m_plate_index { -1 };
+	PlatePresetOverride      m_override;
+	DynamicPrintConfig       m_base;
+	ModelConfig              m_edits;
+	std::vector<std::string> m_process_names;
+	::ComboBox*              m_process_choice { nullptr };
+	::Label*                 m_plate_label { nullptr };
 };
 
 class TabFilament : public Tab

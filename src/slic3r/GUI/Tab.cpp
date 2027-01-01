@@ -23,6 +23,7 @@
 #include "slic3r/GUI/Widgets/StateColor.hpp"
 #include "slic3r/GUI/Widgets/TextInput.hpp"
 #include <memory>
+#include <optional>
 #include "slic3r/GUI/Field.hpp"
 #include <map>
 #include <set>
@@ -96,6 +97,7 @@
 #include "MainFrame.hpp"
 #include "format.hpp"
 #include "UnsavedChangesDialog.hpp"
+#include "PresetNameDialog.hpp"
 #include "SavePresetDialog.hpp"
 #include "EditGCodeDialog.hpp"
 #include "IMEXModesCtrl.hpp"
@@ -3600,7 +3602,7 @@ void TabPrint::toggle_options()
         m_config_manipulation.set_is_BBL_Printer(is_BBL_printer);
     }
 
-    m_config_manipulation.toggle_print_fff_options(m_config, int(intptr_t(m_extruder_switch->GetClientData())), m_type < Preset::TYPE_COUNT);
+    m_config_manipulation.toggle_print_fff_options(m_config, int(intptr_t(m_extruder_switch->GetClientData())), edits_whole_process());
 
     if (m_type == Preset::TYPE_PLATE) {
         const auto &printer_config = m_preset_bundle->printers.get_edited_preset().config;
@@ -3707,7 +3709,7 @@ void TabPrint::update()
         m_config_manipulation.initialize_support_material_overhangs_queried(is_user_and_saved_preset && support_material_overhangs_queried);
     }
 
-    m_config_manipulation.update_print_fff_config(m_config, m_type < Preset::TYPE_COUNT, m_type == Preset::TYPE_PLATE);
+    m_config_manipulation.update_print_fff_config(m_config, edits_whole_process(), m_type == Preset::TYPE_PLATE);
 
     update_description_lines();
     //BBS: GUI refactor
@@ -3724,8 +3726,13 @@ void TabPrint::update()
         if (m_type != Preset::TYPE_MODEL && !wxGetApp().plater()->inside_snapshot_capture())
             wxGetApp().obj_list()->update_and_show_object_settings_item();
 
-        wxGetApp().mainframe->on_config_changed(m_config);
+        propagate_config();
     }
+}
+
+void TabPrint::propagate_config()
+{
+    wxGetApp().mainframe->on_config_changed(m_config);
 }
 
 int TabPrint::extruder_variant_index(int extruder_id, NozzleVolumeType nozzle_type)
@@ -3804,6 +3811,11 @@ void TabPrintModel::build()
     m_pages.pop_back();
     m_pages.insert(m_pages.begin(), page);
 
+    setup_model_options();
+}
+
+void TabPrintModel::setup_model_options()
+{
     for (auto p : m_pages) {
         for (auto g : p->m_optgroups) {
             g->remove_option_if([this](auto &key) { return !has_key(key); });
@@ -3821,8 +3833,28 @@ void TabPrintModel::build()
 void TabPrintModel::set_model_config(std::map<ObjectBase *, ModelConfig *> const & object_configs)
 {
     m_object_configs = object_configs;
-    m_prints.get_selected_preset().config.apply(*m_parent_tab->m_config);
+    reload_base_config();
+}
+
+void TabPrintModel::reload_base_config()
+{
+    m_prints.get_selected_preset().config.apply(base_config());
     update_model_config();
+}
+
+const DynamicPrintConfig& TabPrintModel::base_config() const
+{
+    return *parent_tab()->m_config;
+}
+
+Tab* TabPrintModel::parent_tab() const
+{
+    if (m_parent_tab->type() == Preset::TYPE_PRINT) {
+        auto plate_process = wxGetApp().get_plate_process_tab();
+        if (plate_process != nullptr && plate_process->is_active())
+            return plate_process;
+    }
+    return m_parent_tab;
 }
 
 static std::vector<std::string> variant_keys(DynamicPrintConfig const & config)
@@ -3847,8 +3879,8 @@ void TabPrintModel::update_model_config()
     if (m_config_manipulation.is_applying()) {
         return;
     }
-    m_config->apply(*m_parent_tab->m_config);
-    if (m_type != Preset::TYPE_PLATE) {
+    m_config->apply(base_config());
+    if (m_type != Preset::TYPE_PLATE && !edits_whole_process()) {
         m_config->apply_only(*wxGetApp().plate_tab->get_config(), plate_keys);
     }
     m_null_keys.clear();
@@ -3958,7 +3990,7 @@ void TabPrintModel::reset_model_config()
         notify_changed(config.first);
     }
     update_model_config();
-    wxGetApp().mainframe->on_config_changed(m_config);
+    propagate_config();
 }
 
 bool TabPrintModel::has_key(std::string const& key)
@@ -4090,6 +4122,8 @@ void TabPrintModel::reload_config()
     }
     auto keys          = m_config_manipulation.applying_keys();
     bool super_changed = false;
+    Tab* parent        = parent_tab();
+    auto plate_process = dynamic_cast<TabPrintPlateProcess*>(parent);
     for (auto & k : keys) {
         if (has_key(k)) {
             auto inull = std::find(m_null_keys.begin(), m_null_keys.end(), k);
@@ -4100,15 +4134,17 @@ void TabPrintModel::reload_config()
                 m_all_keys = concat(m_all_keys, {k});
             }
             if (inull != m_null_keys.end()) m_null_keys.erase(inull);
+        } else if (plate_process != nullptr) {
+            plate_process->apply_from_child(*m_config, {k});
         } else {
-            m_parent_tab->m_config->apply_only(*m_config, {k});
+            parent->m_config->apply_only(*m_config, {k});
             super_changed = true;
         }
     }
     if (super_changed) {
-        m_parent_tab->update_dirty();
-        m_parent_tab->reload_config();
-        m_parent_tab->update();
+        parent->update_dirty();
+        parent->reload_config();
+        parent->update();
     }
 }
 
@@ -4393,6 +4429,203 @@ void TabPrintLayer::update_custom_dirty(std::vector<std::string> &dirty_options,
             nonsys_options.erase(std::remove(nonsys_options.begin(), nonsys_options.end(), layer_height), nonsys_options.end());
         }
     }
+}
+
+static std::vector<std::string> sorted_print_options()
+{
+    std::vector<std::string> keys = Preset::print_options();
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
+TabPrintPlateProcess::TabPrintPlateProcess(ParamsPanel* parent) :
+    TabPrintModel(parent, sorted_print_options())
+{
+    m_parent_tab = wxGetApp().get_tab(Preset::TYPE_PRINT);
+}
+
+void TabPrintPlateProcess::build()
+{
+    m_presets = &m_prints;
+    TabPrint::build();
+    init_options_list();
+    setup_model_options();
+
+    // The header the project's process settings have, with the plate's presets in it.
+    m_plate_label = new ::Label(this, ::Label::Body_13, wxEmptyString, wxST_ELLIPSIZE_END);
+    m_main_sizer->Insert(0, m_plate_label, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(SidebarProps::ContentMargin()));
+
+    m_process_choice = new ::ComboBox(m_top_panel, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, 0, nullptr, wxCB_READONLY);
+    m_process_choice->SetToolTip(_L("Process of this plate"));
+    m_process_choice->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& e) {
+        // The choice can rebuild the list, so let the list close first.
+        const int selection = e.GetInt();
+        CallAfter([this, selection] { select_process(selection); });
+    });
+    m_top_sizer->Insert(1, m_process_choice, 1, wxLEFT | wxALIGN_CENTER_VERTICAL, FromDIP(SidebarProps::ElementSpacing()));
+    // The spacers that stand in for the preset list of a tab without one.
+    m_top_sizer->Remove(3);
+    m_top_sizer->Remove(2);
+    m_main_sizer->Insert(1, m_top_panel, 0, wxEXPAND | wxUP | wxDOWN, FromDIP(SidebarProps::ContentMarginV()));
+    m_top_panel->Show();
+    m_btn_delete_preset->Hide();
+    m_btn_search->Hide();
+    m_btn_save_preset->SetToolTip(_L("Save the process of this plate as a preset"));
+
+    // These run before the handlers of Tab, which act on the preset of a tab, and replace them.
+    m_btn_save_preset->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { save_process(); });
+    m_undo_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { reset_process(); });
+}
+
+void TabPrintPlateProcess::msw_rescale()
+{
+    TabPrintModel::msw_rescale();
+    m_process_choice->Rescale();
+}
+
+PartPlate* TabPrintPlateProcess::shown_plate() const
+{
+    Plater* plater = wxGetApp().plater();
+    if (!m_active || plater == nullptr)
+        return nullptr;
+    PartPlate* plate = plater->get_partplate_list().get_plate(m_plate_index);
+    return plate != nullptr && plate->preset_override() == m_override ? plate : nullptr;
+}
+
+bool TabPrintPlateProcess::sync_with_plate()
+{
+    Plater* plater = wxGetApp().plater();
+    if (plater == nullptr || plater->is_loading_project() || m_config_manipulation.is_applying())
+        return false;
+
+    PartPlate*    plate = plater->get_partplate_list().get_curr_plate();
+    const Preset* base  = plate == nullptr ? nullptr : plate_process_base(*m_preset_bundle, plate->preset_override());
+    if (base == nullptr) {
+        if (!m_active)
+            return false;
+        m_active      = false;
+        m_plate_index = -1;
+        m_object_configs.clear();
+        return true;
+    }
+
+    const int index = plate->get_index();
+    if (m_active && !m_stale && index == m_plate_index && plate->preset_override() == m_override &&
+        plate->process_edits() == m_edits.get() && base->config == m_base)
+        return false;
+
+    m_active      = true;
+    m_stale       = false;
+    m_plate_index = index;
+    m_override    = plate->preset_override();
+    m_base        = base->config;
+    m_edits.assign_config(plate->process_edits());
+    update_header();
+    set_model_config({ { plate, &m_edits } });
+    return true;
+}
+
+void TabPrintPlateProcess::update_header()
+{
+    const Preset* printer = m_override.printer.empty() ? &m_preset_bundle->printers.get_edited_preset() :
+                                                         find_plate_printer_preset(*m_preset_bundle, m_override.printer);
+    // TRN %1% is the number of a plate, %2% the name of its printer preset.
+    m_plate_label->SetLabel(format_wxstr(_L("Plate %1%: %2%"), m_plate_index + 1, printer != nullptr ? printer->name : m_override.printer));
+
+    m_process_choice->Clear();
+    m_process_names = { std::string() };
+    m_process_choice->Append(_L("Same as project process"));
+    if (printer != nullptr)
+        for (const std::string& name : compatible_process_names(*m_preset_bundle, *printer))
+            m_process_names.push_back(name);
+    auto selected = std::find(m_process_names.begin(), m_process_names.end(), m_override.process);
+    if (selected == m_process_names.end())
+        selected = m_process_names.insert(selected, m_override.process);
+    for (size_t i = 1; i < m_process_names.size(); ++i)
+        m_process_choice->Append(from_u8(m_process_names[i]));
+    m_process_choice->SetSelection(int(selected - m_process_names.begin()));
+}
+
+void TabPrintPlateProcess::select_process(int selection)
+{
+    PartPlate* plate = shown_plate();
+    if (plate == nullptr || selection < 0 || selection >= int(m_process_names.size()) || m_process_names[selection] == m_override.process)
+        return;
+    if (!m_edits.empty()) {
+        MessageDialog dialog(wxGetApp().mainframe, _L("Choosing another process discards the process settings you changed for this plate. Continue?"),
+                             _L("Change process"), wxICON_QUESTION | wxYES | wxNO);
+        if (dialog.ShowModal() != wxID_YES) {
+            update_header();
+            return;
+        }
+    }
+    PlatePresetOverride next = m_override;
+    next.process             = m_process_names[selection];
+    wxGetApp().plater()->set_plate_presets(m_plate_index, next, std::nullopt);
+}
+
+void TabPrintPlateProcess::reset_process()
+{
+    if (shown_plate() != nullptr && !m_edits.empty())
+        reset_model_config();
+}
+
+void TabPrintPlateProcess::notify_changed(ObjectBase *)
+{
+    if (shown_plate() != nullptr)
+        wxGetApp().plater()->set_plate_process_edits(m_plate_index, m_edits.get());
+}
+
+void TabPrintPlateProcess::apply_from_child(const DynamicPrintConfig &config, const std::vector<std::string> &keys)
+{
+    m_edits.apply_only(config, keys);
+    notify_changed(nullptr);
+    invalidate();
+}
+
+void TabPrintPlateProcess::save_process()
+{
+    const Preset* base = shown_plate() == nullptr ? nullptr : plate_process_base(*m_preset_bundle, m_override);
+    if (base == nullptr)
+        return;
+
+    PresetCollection& prints = m_preset_bundle->prints;
+    // The project's process has its own save button, and may hold changes that are not for this plate.
+    const bool        can_overwrite = base->can_overwrite() && base->name != prints.get_selected_preset_name();
+    const std::string base_name     = base->name;
+    PresetNameDialog  dialog(wxGetApp().mainframe, _L("Save process"),
+                             _L("This saves the process settings of this plate as a preset, which the plate then uses."), _L("Name of the process"),
+                             can_overwrite ? base_name : format(_u8L("%1% copy"), base_name), [&](const std::string& name) {
+                                 wxString problem;
+                                 if (can_overwrite && name == base_name)
+                                     return problem;
+                                 if (prints.find_preset(name, false) != nullptr)
+                                     return _L("A process with this name already exists.");
+                                 return check_preset_name(prints, name, problem) == PresetNameStatus::Valid ? wxString() : problem;
+                             });
+    if (dialog.ShowModal() != wxID_OK)
+        return;
+    const std::string name = dialog.preset_name();
+
+    Preset process = *base;
+    apply_process_edits(process.config, m_edits.get());
+    // Saving selects the preset. The project keeps its process, with its unsaved changes.
+    const Preset      edited   = prints.get_edited_preset();
+    const std::string selected = prints.get_selected_preset_name();
+    prints.save_current_preset(name, false, false, &process);
+    prints.select_preset_by_name(selected, true);
+    prints.get_edited_preset() = edited;
+    wxGetApp().get_tab(Preset::TYPE_PRINT)->update_preset_choice();
+
+    if (name == m_override.process) {
+        wxGetApp().plater()->take_snapshot(std::string("Save plate process"));
+        wxGetApp().plater()->set_plate_process_edits(m_plate_index, {});
+    } else {
+        PlatePresetOverride next = m_override;
+        next.process             = name;
+        wxGetApp().plater()->set_plate_presets(m_plate_index, next, std::nullopt);
+    }
+    invalidate();
 }
 
 bool Tab::validate_custom_gcode(const wxString& title, const std::string& gcode)
@@ -7301,6 +7534,9 @@ void Tab::load_current_preset()
             tab->m_config->apply(*m_config);
             tab->update_extruder_variants();
         }
+        // The loop has given every tab the project's process, also for a plate with its own.
+        if (auto tab = wxGetApp().get_plate_process_tab())
+            tab->invalidate();
     }
     update();
 

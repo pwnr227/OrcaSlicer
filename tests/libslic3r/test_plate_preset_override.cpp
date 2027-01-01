@@ -217,3 +217,65 @@ TEST_CASE("Plates for another machine than the project's are recognised", "[Plat
     CHECK(uses_other_machines(f.bundle, { {}, { "Centauri", {} } }));
     CHECK(uses_other_machines(f.bundle, { { "Missing Printer", {} } }));
 }
+
+TEST_CASE("Process edits of a plate replace its process settings only", "[PlatePresetOverride]")
+{
+    Fixture            f;
+    DynamicPrintConfig edits;
+    edits.set_key_value("wall_loops", new ConfigOptionInt(7));
+    // Not a process setting, so it must not reach the printer's.
+    edits.set_key_value("machine_start_gcode", new ConfigOptionString("; edit"));
+
+    DynamicPrintConfig        config = f.bundle.full_config();
+    const PlatePresetOverride override_ { "Other Printer", "Fine Process" };
+    REQUIRE(apply_plate_preset_override(f.bundle, override_, config, &edits) == PlatePresetOverrideStatus::Ok);
+    CHECK(config.opt_int("wall_loops") == 7);
+    CHECK(config.opt_float("layer_height") == 0.12);
+    CHECK(config.opt_string("machine_start_gcode") == "; other start");
+}
+
+TEST_CASE("An edit of one entry of a process setting keeps the other entries", "[PlatePresetOverride]")
+{
+    const double       nil = ConfigOptionFloatsNullable::nil_value();
+    DynamicPrintConfig config;
+    config.set_key_value("outer_wall_speed", new ConfigOptionFloatsNullable({ 100., 200. }));
+    DynamicPrintConfig edits;
+    edits.set_key_value("outer_wall_speed", new ConfigOptionFloatsNullable({ nil, 50. }));
+
+    apply_process_edits(config, edits);
+    CHECK(config.option<ConfigOptionFloatsNullable>("outer_wall_speed")->values == std::vector<double>{ 100., 50. });
+}
+
+TEST_CASE("Process edits survive being stored as text", "[PlatePresetOverride]")
+{
+    DynamicPrintConfig edits;
+    CHECK(store_process_edits(edits).empty());
+    CHECK(load_process_edits({}).empty());
+
+    edits.set_key_value("wall_loops", new ConfigOptionInt(7));
+    edits.set_key_value("outer_wall_speed", new ConfigOptionFloatsNullable({ ConfigOptionFloatsNullable::nil_value(), 50. }));
+    edits.set_key_value("filename_format", new ConfigOptionString("a \"b\"\n{layer_height}.gcode"));
+    const DynamicPrintConfig loaded = load_process_edits(store_process_edits(edits));
+    CHECK(loaded.keys() == edits.keys());
+    CHECK(store_process_edits(loaded) == store_process_edits(edits));
+    CHECK(loaded.opt_string("filename_format") == edits.opt_string("filename_format"));
+
+    // Written by another version, or damaged.
+    CHECK(load_process_edits("{\"no_such_setting\":\"1\",\"printable_height\":\"9\",\"wall_loops\":\"3\"}").keys() == std::vector<std::string>{ "wall_loops" });
+    CHECK(load_process_edits("{broken").empty());
+}
+
+TEST_CASE("The process a plate starts from is its own, or the project's with unsaved edits", "[PlatePresetOverride]")
+{
+    Fixture f;
+    CHECK(plate_process_base(f.bundle, {}) == nullptr);
+    CHECK(plate_process_base(f.bundle, { {}, "Gone" }) == nullptr);
+
+    const Preset *own = plate_process_base(f.bundle, { "Other Printer", "Fine Process" });
+    REQUIRE(own != nullptr);
+    CHECK(own->name == "Fine Process");
+
+    const Preset *project = plate_process_base(f.bundle, { "Other Printer", {} });
+    REQUIRE(project != nullptr);
+    CHECK(project->config.opt_float("layer_height") == 0.2);
+}

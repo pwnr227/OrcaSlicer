@@ -868,6 +868,8 @@ public:
     // Gives a plate its own printer / process presets (empty names: the project's) and, when set,
     // its bed type. One undo step.
     void set_plate_presets(int plate_index, const PlatePresetOverride &preset_override, std::optional<BedType> bed_type);
+    // Replaces the process settings changed for this plate only. The caller takes the undo snapshot.
+    void set_plate_process_edits(int plate_index, const DynamicPrintConfig &edits);
     //BBS: select the plate by index
     int select_plate(int plate_index, bool need_slice = false);
     //BBS: update progress result

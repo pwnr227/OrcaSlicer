@@ -771,7 +771,7 @@ Print::ApplyStatus BackgroundSlicingProcess::apply(const Model& model, const Dyn
     // Orca: a plate with its own printer / process presets is sliced with them.
     m_plate_preset_error.clear();
     if (const PlatePresetOverride &preset_override = m_current_plate->preset_override(); !preset_override.empty()) {
-        const PlatePresetOverrideStatus status = apply_plate_preset_override(*GUI::wxGetApp().preset_bundle, preset_override, new_config);
+        const PlatePresetOverrideStatus status = apply_plate_preset_override(*GUI::wxGetApp().preset_bundle, preset_override, new_config, &m_current_plate->process_edits());
         m_plate_preset_error = plate_preset_override_error(status, preset_override);
     }
     new_config.apply(*m_current_plate->config());

@@ -4424,6 +4424,15 @@ void PartPlate::set_preset_override(const PlatePresetOverride& preset_override)
     if (m_preset_override == preset_override)
         return;
     m_preset_override = preset_override;
+    m_process_edits.clear();
+    update_slice_result_valid_state(false);
+}
+
+void PartPlate::set_process_edits(const DynamicPrintConfig& edits)
+{
+    if (m_process_edits == edits)
+        return;
+    m_process_edits = edits;
     update_slice_result_valid_state(false);
 }
 
@@ -6748,6 +6757,7 @@ int PartPlateList::duplicate_plate(int index)
     // Orca: the copy prints on the same printer as the original.
     if (!old_plate->preset_override().empty()) {
         new_plate->set_preset_override(old_plate->preset_override());
+        new_plate->set_process_edits(old_plate->process_edits());
         refresh_plate_beds();
     }
 
@@ -8650,6 +8660,7 @@ int PartPlateList::store_to_3mf_structure(PlateDataPtrs& plate_data_list, bool w
 		plate_data_item->plate_name  = m_plate_list[i]->get_plate_name();
 		plate_data_item->printer_preset_override = m_plate_list[i]->preset_override().printer;
 		plate_data_item->process_preset_override = m_plate_list[i]->preset_override().process;
+		plate_data_item->process_edits = store_process_edits(m_plate_list[i]->process_edits());
 		BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": plate %1% before load, width %2%, height %3%, size %4%!")
 			%(i+1) %m_plate_list[i]->thumbnail_data.width %m_plate_list[i]->thumbnail_data.height %m_plate_list[i]->thumbnail_data.pixels.size();
 		plate_data_item->plate_thumbnail.load_from(m_plate_list[i]->thumbnail_data);
@@ -8769,6 +8780,7 @@ int PartPlateList::load_from_3mf_structure(PlateDataPtrs& plate_data_list, int f
 		m_plate_list[index]->config()->apply(plate_data_list[i]->config);
 		m_plate_list[index]->set_plate_name(plate_data_list[i]->plate_name);
 		m_plate_list[index]->m_preset_override = { plate_data_list[i]->printer_preset_override, plate_data_list[i]->process_preset_override };
+		m_plate_list[index]->m_process_edits = load_process_edits(plate_data_list[i]->process_edits);
 		if (plate_data_list[i]->plate_index != index)
 		{
 			BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << boost::format(":plate index %1% seems invalid, skip it")% plate_data_list[i]->plate_index;

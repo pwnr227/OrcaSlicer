@@ -76,6 +76,8 @@ class ParamsPanel : public wxPanel
         void free_sizers();
         void delete_subwindows();
         void refresh_tabs();
+        // The tab with the process settings of the selected plate: its own, or the project's.
+        wxPanel* process_tab() const;
 
 	protected:
         wxBoxSizer* m_top_sizer { nullptr };
@@ -95,6 +97,7 @@ class ParamsPanel : public wxPanel
         //wxBoxSizer* m_print_sizer { nullptr };
         wxPanel* m_tab_print { nullptr };
         wxPanel* m_tab_print_plate { nullptr };
+        wxPanel* m_tab_print_plate_process { nullptr };
         wxPanel* m_tab_print_object { nullptr };
         wxStaticLine* m_staticline_print_object { nullptr };
         wxPanel* m_tab_print_part { nullptr };
@@ -177,6 +180,9 @@ class ParamsPanel : public wxPanel
         bool is_active_and_shown_tab(wxPanel*tab);
         void update_mode();
         void msw_rescale();
+        // Shows the process settings of the selected plate. Called when the app is idle, as a plate
+        // and its settings change in many ways, undo among them.
+        void sync_with_plate();
         void switch_to_global();
         void switch_to_object(bool with_tips = false);
 
