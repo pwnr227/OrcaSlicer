@@ -195,6 +195,11 @@ public:
         if (!wxBookCtrlBase::InsertPage(n, page, text, bSelect))
             return false;
 
+        // wx leaves this to each book control: a page added before the selected one moves it on, and
+        // a stale index makes selecting the new page look like selecting the current one.
+        if (m_selection != wxNOT_FOUND && m_selection >= static_cast<int>(n))
+            ++m_selection;
+
         m_pageNames.insert(m_pageNames.begin() + n, id);
         GetBtnsListCtrl()->InsertPage(n, text, bSelect, bmp_name, bmp);
 
