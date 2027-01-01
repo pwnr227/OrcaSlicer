@@ -881,6 +881,19 @@ PlaterPresetComboBox::PlaterPresetComboBox(wxWindow *parent, Preset::Type preset
 {
     GetDropDown().SetUseContentWidth(true,true);
 
+    m_star_filled = ScalableBitmap(this, "score_star_light", 16);
+    m_star_empty  = ScalableBitmap(this, "score_star_outline", 16);
+    Bind(EVT_DROPDOWN_ITEM_ACTION, &PlaterPresetComboBox::on_toggle_favorite, this);
+    // Favorites are listed again just before the list opens, so rows never move under the cursor. These
+    // handlers run ahead of ComboBox's own, which then measure and show the rows.
+    Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) { regroup_favorites(); e.Skip(); });
+    Bind(wxEVT_LEFT_DCLICK, [this](wxMouseEvent& e) { regroup_favorites(); e.Skip(); });
+    Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
+        if (e.GetKeyCode() == WXK_RETURN || e.GetKeyCode() == WXK_SPACE) // the keys that open the list
+            regroup_favorites();
+        e.Skip();
+    });
+
     if (m_type == Preset::TYPE_FILAMENT)
     {
         // BBS: not show color picker
@@ -1051,6 +1064,40 @@ void PlaterPresetComboBox::OnSelect(wxCommandEvent &evt)
     }
 
     evt.Skip();
+}
+
+void PlaterPresetComboBox::on_toggle_favorite(wxCommandEvent& evt)
+{
+    const int item = evt.GetInt();
+    if (!m_listed_favorites || item < 0 || item >= int(GetCount()) || GetItemAlias(item).empty())
+        return;
+    toggle_favorite_preset(m_type, favorite_name(GetItemAlias(item), GetString(item)));
+    update_favorite_stars();
+}
+
+std::string PlaterPresetComboBox::favorite_name(const wxString& preset_name, const wxString& shown_name) const
+{
+    return Preset::remove_suffix_modified(into_u8(m_type == Preset::TYPE_FILAMENT ? shown_name : preset_name));
+}
+
+void PlaterPresetComboBox::update_favorite_stars()
+{
+    if (!m_listed_favorites)
+        return;
+    const FavoritePresets favorites = load_favorite_presets(m_type);
+    for (unsigned int i = 0; i < GetCount(); ++i) {
+        // Filaments in the AMS and the rows that are not presets have no name here. Presets that cannot be
+        // selected are not offered as favorites.
+        const wxString name = GetItemAlias(i);
+        if (!name.empty() && reinterpret_cast<Marker>(GetClientData(i)) != LABEL_ITEM_DISABLED)
+            SetItemActionBitmap(i, favorites.count(favorite_name(name, GetString(i))) > 0 ? m_star_filled.bmp() : m_star_empty.bmp());
+    }
+}
+
+void PlaterPresetComboBox::regroup_favorites()
+{
+    if (m_listed_favorites && !is_drop_down() && *m_listed_favorites != load_favorite_presets(m_type))
+        update();
 }
 
 void PlaterPresetComboBox::update_badge_according_flag() {
@@ -1391,7 +1438,7 @@ void PlaterPresetComboBox::update()
                                                 "Bambu PLA Galaxy", "Bambu PLA Metal", "Bambu PLA Marble", "Bambu PETG-CF", "Bambu PETG Translucent", "Bambu ABS-GF"};
     std::vector<std::string> first_vendors     = {"", "Bambu", "Generic"}; // Empty vendor for non-system presets
     std::vector<std::string> first_types     = {"PLA", "PETG", "ABS", "TPU"};
-    auto  add_presets       = [this, &preset_descriptions, &filament_orders, &preset_filament_vendors, &first_vendors, &preset_filament_types, &preset_aliases, &preset_bundle_ids, &preset_bundle_names, &first_types, &selected_in_ams]
+    auto  add_presets       = [this, &system_presets, &preset_descriptions, &filament_orders, &preset_filament_vendors, &first_vendors, &preset_filament_types, &preset_aliases, &preset_bundle_ids, &preset_bundle_names, &first_types, &selected_in_ams]
             (std::map<wxString, wxBitmap *> const &presets, wxString const &selected, std::string const &group, wxString const &groupName) {
         if (!presets.empty()) {
             set_label_marker(Append(_L(group), wxNullBitmap, DD_ITEM_STYLE_SPLIT_ITEM));
@@ -1461,7 +1508,7 @@ void PlaterPresetComboBox::update()
                     SetItemAlias(index, it->first);
                     if (unsupported)
                         set_label_marker(index, LABEL_ITEM_DISABLED);
-                    else if (m_type == Preset::TYPE_PRINTER && group == "System presets" )
+                    else if (m_type == Preset::TYPE_PRINTER && (group == "System presets" || (group == "Favorites" && system_presets.count(it->first) > 0)))
                         set_label_marker(index, LABEL_ITEM_PRINTER_MODELS);
                     SetItemTooltip(index, preset_descriptions[it->first]);
                     bool is_selected = it->first == selected;
@@ -1482,6 +1529,21 @@ void PlaterPresetComboBox::update()
             }
         }
     };
+
+    // Orca: the favorites are listed again at the top, for a quick choice.
+    if (m_type == Preset::TYPE_PRINTER || m_type == Preset::TYPE_FILAMENT) {
+        m_listed_favorites = load_favorite_presets(m_type);
+        std::map<wxString, wxBitmap*> favorite_presets;
+        wxString                      selected_favorite;
+        for (const auto* group : { &nonsys_presets, &bundle_presets, &system_presets })
+            for (const auto& item : *group)
+                if (m_listed_favorites->count(favorite_name(item.first, from_u8(preset_aliases[item.first]))) > 0) {
+                    favorite_presets.insert(item);
+                    if (item.first == selected_user_preset || item.first == selected_bundle_preset || item.first == selected_system_preset)
+                        selected_favorite = item.first;
+                }
+        add_presets(favorite_presets, selected_favorite, L("Favorites"), "");
+    }
 
     //BBS: add project embedded preset logic
     add_presets(project_embedded_presets, selected_user_preset, L("Project-inside presets"), _L("Project") + " ");
@@ -1544,6 +1606,7 @@ void PlaterPresetComboBox::update()
         }
     }
 
+    update_favorite_stars();
     update_selection();
     if (m_type == Preset::TYPE_FILAMENT) {
         if (wxGetApp().plater()->is_same_printer_for_connected_and_selected(false)) {
@@ -1575,6 +1638,9 @@ void PlaterPresetComboBox::msw_rescale()
 {
     PresetComboBox::msw_rescale();
     SetMinSize({-1, 30 * m_em_unit / 10});
+    m_star_filled.msw_rescale();
+    m_star_empty.msw_rescale();
+    update_favorite_stars();
 
     if (clr_picker)
         clr_picker->SetSize(20 * m_em_unit / 10, 20 * m_em_unit / 10);

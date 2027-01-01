@@ -5,6 +5,7 @@
 #include <cstddef>
 #include "libslic3r/Config.hpp"
 #include <functional>
+#include <optional>
 #include <string>
 #include <wx/colour.h>
 #include <vector>
@@ -21,6 +22,7 @@
 #include "Widgets/ComboBox.hpp"
 #include "GUI_Utils.hpp"
 #include "EncodedFilament.hpp"
+#include "FavoritePresets.hpp"
 
 class wxString;
 class wxTextCtrl;
@@ -221,9 +223,21 @@ public:
     void sys_color_changed() override;
 
 private:
+    void on_toggle_favorite(wxCommandEvent& evt);
+    // What a favorite is kept by, for a preset and the name the list shows for it.
+    std::string favorite_name(const wxString& preset_name, const wxString& shown_name) const;
+    void update_favorite_stars();
+    // Lists the favorites again when they have changed since the list was filled.
+    void regroup_favorites();
+
     // BBS
     wxColor m_color;
     bool    m_sync_badge{false};
+
+    ScalableBitmap m_star_filled;
+    ScalableBitmap m_star_empty;
+    // The favorites the list was filled with. Not set while the list has none.
+    std::optional<FavoritePresets> m_listed_favorites;
 };
 
 

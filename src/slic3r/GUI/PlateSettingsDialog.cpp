@@ -1,4 +1,5 @@
 #include "PlateSettingsDialog.hpp"
+#include "FavoritePresets.hpp"
 #include "MsgDialog.hpp"
 #include "Widgets/DialogButtons.hpp"
 #include <climits>
@@ -426,9 +427,14 @@ PlateSettingsDialog::PlateSettingsDialog(wxWindow* parent, const wxString& title
             const auto* nozzles = printer.config.option<ConfigOptionFloats>("nozzle_diameter");
             if (!printer.is_visible || printer.printer_technology() != ptFFF || (nozzles ? nozzles->size() : 1) != project_extruders)
                 continue;
-            m_printer_choice->Append(from_u8(printer.name));
             m_printer_names.push_back(printer.name);
         }
+        // Favorites come first, after the project's printer.
+        std::vector<std::string> names(m_printer_names.begin() + 1, m_printer_names.end());
+        const size_t             favorites = move_favorites_first(bundle.printers, names);
+        for (size_t i = 0; i < names.size(); ++i)
+            m_printer_choice->Append(i < favorites ? favorite_label(names[i]) : from_u8(names[i]));
+        std::copy(names.begin(), names.end(), m_printer_names.begin() + 1);
         m_printer_choice->SetSelection(0);
         m_printer_choice->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent&) { update_process_choices(selected_name(m_process_choice, m_process_names), false); });
 

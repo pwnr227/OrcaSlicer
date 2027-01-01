@@ -1,4 +1,5 @@
 #include "FarmPage.hpp"
+#include "FavoritePresets.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -1233,6 +1234,9 @@ void FarmPage::rebuild_plates()
         }
     }
 
+    const size_t                favorite_count = move_favorites_first(bundle.printers, offered);
+    const std::set<std::string> favorites(offered.begin(), offered.begin() + favorite_count);
+
     auto *grid = new wxFlexGridSizer(4, FromDIP(8), FromDIP(12));
     bool  any_sliced = false, any_objects = false;
     for (int i = 0; i < plates.get_plate_count(); ++i) {
@@ -1251,7 +1255,7 @@ void FarmPage::rebuild_plates()
             choice->Append(project_label);
             int selection = 0;
             for (const std::string &n : names) {
-                choice->Append(from_u8(n));
+                choice->Append(favorites.count(n) > 0 ? favorite_label(n) : from_u8(n));
                 if (n == current)
                     selection = int(choice->GetCount()) - 1;
             }

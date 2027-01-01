@@ -453,7 +453,8 @@ void DropDown::render(wxDC &dc)
         auto text = group.IsEmpty()
                         ? (item.group_key.IsEmpty() ? item.text : item.group_label)
                         : item.text;
-        if (item.action_icon.IsOk()) {
+        // The row of a group stands for its items, whose icons are in the group's own list.
+        if (item.action_icon.IsOk() && (item.group_key.IsEmpty() || !group.IsEmpty())) {
             auto action_size = GetBmpSize(item.action_icon);
             wxPoint action_pt(action_column.second - action_size.x - FromDIP(8),
                               rcContent.y + (rcContent.height - action_size.y) / 2);
@@ -596,7 +597,7 @@ void DropDown::messureSize()
                 size1.x += size2.x + (text_off ? 0 : 5);
             }
         }
-        if (item.action_icon.IsOk())
+        if (item.action_icon.IsOk() && (item.group_key.IsEmpty() || !group.IsEmpty()))
             actionIconWidth = std::max(actionIconWidth, GetBmpSize(item.action_icon).x);
         if (size1.x > textSize.x) textSize = size1;
     }

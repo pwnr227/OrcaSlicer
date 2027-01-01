@@ -95,6 +95,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/CameraUtils.hpp
     GUI/CloneDialog.cpp
     GUI/CloneDialog.hpp
+    GUI/FavoritePresets.cpp
+    GUI/FavoritePresets.hpp
     GUI/PresetNameDialog.cpp
     GUI/PresetNameDialog.hpp
     GUI/ConfigManipulation.cpp
