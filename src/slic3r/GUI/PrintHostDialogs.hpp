@@ -38,6 +38,7 @@ namespace Slic3r { namespace GUI { class BitmapComboBox; } }
 namespace Slic3r {
 
 struct CrealityPrinterInfo;
+class Preset;
 
 namespace GUI {
 
@@ -53,6 +54,8 @@ public:
     bool switch_to_device_tab() const {return m_switch_to_device_tab;}
 
     virtual void EndModal(int ret) override;
+    // Shows which printer the file goes to. Call it before init().
+    void set_printer(const Preset &printer);
     virtual void init();
     virtual std::map<std::string, std::string> extendedInfo() const { return {}; }
 
@@ -69,6 +72,10 @@ protected:
     boost::filesystem::path m_path;
     PrintHostPostUploadActions m_post_actions;
     wxArrayString m_storage_names;
+
+    // The printer the file goes to, or nullptr for the one in the sidebar.
+    const Preset *m_printer { nullptr };
+    const Preset &target_printer() const;
 };
 
 

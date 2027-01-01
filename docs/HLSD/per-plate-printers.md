@@ -55,6 +55,20 @@ changed), `apply()` keeps the project's config and remembers the reason, and
 
 `Print::is_BBL_printer()` follows the printer the plate is sliced for.
 
+## Sending
+
+A plate goes to the machine of its own printer preset. `find_plate_send_target()` finds it, and
+every way of sending from the plater asks it first. Two presets are one machine when they have the
+same host type, address and key, as the nozzle sizes of one printer do.
+
+- A single plate is uploaded through the connection of its printer preset. The dialog names that
+  printer and its address.
+- Nothing is sent, and the reason is shown, when the printer preset is missing or has no address,
+  when the plate was not sliced for that printer, or when the plates sent together are for
+  different machines. The Farm tab sends such plates, each to its own printer.
+- The Device tab is not opened after an upload to another machine than the project's, because it
+  would show the wrong printer.
+
 ## Plate layout
 
 Each plate is drawn and checked with its own bed: `PartPlateList::refresh_plate_beds()`
@@ -80,6 +94,6 @@ objects are already where the saved layout put them, so the plates are moved wit
   printer, and are not drawn on a plate with its own printer.
 - "Arrange all" lays out objects on the project's bed for every plate; arrange a plate with its
   own printer from its plate toolbar.
-- Device features (sending, printing, AMS mapping, the physical printer) use the project's
-  printer.
+- The Device tab, AMS mapping and the dialogs that send through a printer agent or the Bambu
+  network use the project's printer. They refuse a plate that is for another machine.
 - The command line ignores per-plate presets and slices every plate with the project's presets.

@@ -15,6 +15,7 @@
 // multi-extruder printers, the same extruder variants) as the project's printer.
 
 #include <string>
+#include <vector>
 
 namespace Slic3r {
 
@@ -68,6 +69,38 @@ PlatePresetOverrideStatus apply_plate_preset_override(const PresetBundle       &
 
 // A user-facing message for a failed check, naming the preset. Empty for None and Ok.
 std::string plate_preset_override_error(PlatePresetOverrideStatus status, const PlatePresetOverride &override_);
+
+// Where the G-code of a plate is sent: the machine of the plate's printer preset.
+enum class PlateSendStatus
+{
+    Ok,
+    PrinterNotFound,  // no printer preset with that name
+    NoConnection,     // the printer preset has no address
+    BambuNetwork,     // a Bambu Lab printer, which is not reached through a print host
+    DifferentPrinters // the plates to send belong to different machines
+};
+
+struct PlateSendTarget
+{
+    PlateSendStatus status { PlateSendStatus::Ok };
+    // The printer preset whose connection is used. Set when status is Ok.
+    const Preset   *printer { nullptr };
+    // The name of the preset a failure is about.
+    std::string     name;
+    // Whether this is the machine of the project's printer, the one the Device tab shows.
+    bool            project_machine { true };
+};
+
+// Whether two printer presets are one machine: the same preset, or the same host type and address,
+// as for presets of several nozzle sizes.
+bool is_same_machine(const Preset &a, const Preset &b);
+
+// The machine for the plates sent together. The project's printer is not checked for a connection,
+// as some of the ways to send to it do not use the one in its preset.
+PlateSendTarget find_plate_send_target(const PresetBundle &bundle, const std::vector<PlatePresetOverride> &plates);
+
+// A user-facing message for a target that cannot be sent to. Empty for Ok.
+std::string plate_send_error(const PlateSendTarget &target);
 
 // True when `printer_model` belongs to the BBL vendor bundle (see PresetBundle::is_bbl_vendor()).
 bool is_bbl_printer_model(const PresetBundle &bundle, const std::string &printer_model);

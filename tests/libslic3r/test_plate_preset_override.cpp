@@ -130,3 +130,81 @@ TEST_CASE("A printer model outside the BBL bundle is not a BBL printer", "[Plate
     CHECK_FALSE(is_bbl_printer_model(bundle, ""));
     CHECK_FALSE(is_bbl_printer_model(bundle, "Acme One"));
 }
+
+namespace {
+
+void add_printer(PresetBundle &bundle, const std::string &name, const std::string &host, const std::string &key = {})
+{
+    DynamicPrintConfig config = bundle.printers.default_preset().config;
+    config.set_key_value("host_type", new ConfigOptionEnum<PrintHostType>(htMoonraker));
+    config.set_key_value("print_host", new ConfigOptionString(host));
+    config.set_key_value("printhost_apikey", new ConfigOptionString(key));
+    bundle.printers.load_preset(std::string(), name, config, false);
+}
+
+// The project is for the Voron, as if it were selected in the sidebar.
+struct SendFixture
+{
+    PresetBundle bundle;
+
+    SendFixture()
+    {
+        add_printer(bundle, "Voron 0.4", "192.168.1.10");
+        add_printer(bundle, "Voron 0.6", "192.168.1.10");
+        add_printer(bundle, "Centauri", "192.168.1.20");
+        add_printer(bundle, "No Address", "");
+        bundle.printers.select_preset_by_name("Voron 0.4", true);
+    }
+};
+
+} // namespace
+
+TEST_CASE("A plate is sent to its own printer", "[PlatePresetOverride]")
+{
+    SendFixture f;
+
+    const PlateSendTarget own = find_plate_send_target(f.bundle, { { "Centauri", {} } });
+    REQUIRE(own.status == PlateSendStatus::Ok);
+    CHECK(own.printer->config.opt_string("print_host") == "192.168.1.20");
+    CHECK_FALSE(own.project_machine);
+
+    const PlateSendTarget project = find_plate_send_target(f.bundle, { {} });
+    REQUIRE(project.status == PlateSendStatus::Ok);
+    CHECK(project.printer->config.opt_string("print_host") == "192.168.1.10");
+    CHECK(project.project_machine);
+    CHECK(plate_send_error(project).empty());
+}
+
+TEST_CASE("Plates for different printers are not sent together", "[PlatePresetOverride]")
+{
+    SendFixture f;
+    CHECK(find_plate_send_target(f.bundle, { {}, { "Centauri", {} } }).status == PlateSendStatus::DifferentPrinters);
+    CHECK(find_plate_send_target(f.bundle, { { "Centauri", {} }, {} }).status == PlateSendStatus::DifferentPrinters);
+
+    // Another nozzle size of the same machine.
+    const PlateSendTarget nozzles = find_plate_send_target(f.bundle, { {}, { "Voron 0.6", {} } });
+    CHECK(nozzles.status == PlateSendStatus::Ok);
+    CHECK(nozzles.project_machine);
+}
+
+TEST_CASE("One address with different keys is not one machine", "[PlatePresetOverride]")
+{
+    SendFixture f;
+    add_printer(f.bundle, "Shared A", "https://farm.example", "a");
+    add_printer(f.bundle, "Shared B", "https://farm.example", "b");
+    CHECK(find_plate_send_target(f.bundle, { { "Shared A", {} }, { "Shared B", {} } }).status == PlateSendStatus::DifferentPrinters);
+}
+
+TEST_CASE("A plate without a usable printer connection is not sent", "[PlatePresetOverride]")
+{
+    SendFixture f;
+
+    const PlateSendTarget missing = find_plate_send_target(f.bundle, { { "Missing Printer", {} } });
+    CHECK(missing.status == PlateSendStatus::PrinterNotFound);
+    CHECK(missing.printer == nullptr);
+    CHECK(plate_send_error(missing).find("Missing Printer") != std::string::npos);
+
+    const PlateSendTarget no_address = find_plate_send_target(f.bundle, { { "No Address", {} } });
+    CHECK(no_address.status == PlateSendStatus::NoConnection);
+    CHECK(plate_send_error(no_address).find("No Address") != std::string::npos);
+}

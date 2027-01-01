@@ -175,6 +175,7 @@
 #include "libslic3r/SLA/SupportPoint.hpp"
 #include "libslic3r/SLA/ReprojectPointsOnMesh.hpp"
 #include "libslic3r/Polygon.hpp"
+#include "libslic3r/PlatePresetOverride.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/SLAPrint.hpp"
@@ -7716,6 +7717,11 @@ struct Plater::priv
     void on_action_slice_plate(SimpleEvent&);
     void on_action_slice_all(SimpleEvent&);
     void on_action_print_plate(SimpleEvent&);
+    // Orca: the machine a plate (or PLATE_CURRENT_IDX / PLATE_ALL_IDX) is sent to. Shows an error and
+    // returns nothing when there is not exactly one.
+    std::optional<PlateSendTarget> plate_send_target(int plate_idx);
+    // For the ways to send that only reach the project's printer. Shows an error when the plate is for another one.
+    bool can_send_to_project_printer(int plate_idx);
     void open_machine_select_dialog(int plate_idx, PrintFromType print_type = PrintFromType::FROM_NORMAL);
     void on_action_print_all(SimpleEvent&);
     void on_action_export_gcode(SimpleEvent&);
@@ -13894,14 +13900,47 @@ void Plater::priv::on_action_slice_all(SimpleEvent&)
     }
 }
 
+std::optional<PlateSendTarget> Plater::priv::plate_send_target(int plate_idx)
+{
+    std::vector<PlatePresetOverride> plates;
+    if (plate_idx == PLATE_ALL_IDX) {
+        for (int i = 0; i < partplate_list.get_plate_count(); ++i)
+            if (PartPlate *plate = partplate_list.get_plate(i); plate != nullptr && !plate->empty())
+                plates.push_back(plate->preset_override());
+    } else if (PartPlate *plate = plate_idx == PLATE_CURRENT_IDX ? partplate_list.get_curr_plate() : partplate_list.get_plate(plate_idx);
+               plate != nullptr)
+        plates.push_back(plate->preset_override());
+
+    PlateSendTarget target = find_plate_send_target(*wxGetApp().preset_bundle, plates);
+    if (target.status != PlateSendStatus::Ok) {
+        show_error(q, from_u8(plate_send_error(target)));
+        return std::nullopt;
+    }
+    return target;
+}
+
+bool Plater::priv::can_send_to_project_printer(int plate_idx)
+{
+    const std::optional<PlateSendTarget> target = plate_send_target(plate_idx);
+    if (target && !target->project_machine)
+        show_error(q, format_wxstr(_L("Nothing was sent. This is for \"%1%\", which is not the printer in the sidebar. "
+                                      "Use \"Send plates...\" on the Farm tab, or select that printer in the sidebar."), target->name));
+    return target && target->project_machine;
+}
+
 void Plater::priv::on_action_print_plate(SimpleEvent&)
 {
     if (q != nullptr) {
         BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << ":received print plate event\n" ;
     }
 
+    // Orca: the machine dialog is for the project's printer. Another printer is reached through its own connection.
+    const std::optional<PlateSendTarget> target = plate_send_target(PLATE_CURRENT_IDX);
+    if (!target)
+        return;
+
     PresetBundle& preset_bundle = *wxGetApp().preset_bundle;
-    if (preset_bundle.use_bbl_network() || wxGetApp().app_config->get_bool("use_printer_agents")) {
+    if (target->project_machine && (preset_bundle.use_bbl_network() || wxGetApp().app_config->get_bool("use_printer_agents"))) {
         open_machine_select_dialog(partplate_list.get_curr_plate_index());
     } else {
         q->send_gcode_legacy(PLATE_CURRENT_IDX, nullptr);
@@ -13920,6 +13959,8 @@ void Plater::priv::open_machine_select_dialog(int plate_idx, PrintFromType print
 
 void Plater::priv::on_action_send_to_multi_machine(SimpleEvent&)
 {
+    if (!can_send_to_project_printer(PLATE_CURRENT_IDX))
+        return;
     if (!m_send_multi_dlg)
         m_send_multi_dlg = new SendMultiMachinePage(q);
     m_send_multi_dlg->prepare(partplate_list.get_curr_plate_index());
@@ -13996,6 +14037,8 @@ int Plater::priv::update_print_required_data(Slic3r::DynamicPrintConfig config, 
 
 void Plater::priv::on_action_send_to_printer(bool isall)
 {
+    if (!can_send_to_project_printer(isall ? PLATE_ALL_IDX : PLATE_CURRENT_IDX))
+        return;
 	if (!m_send_to_sdcard_dlg) m_send_to_sdcard_dlg = new SendToPrinterDialog(q);
     if (isall) {
         m_send_to_sdcard_dlg->prepare(PLATE_ALL_IDX);
@@ -14022,6 +14065,9 @@ void Plater::priv::on_action_print_all(SimpleEvent&)
     if (q != nullptr) {
         BOOST_LOG_TRIVIAL(debug) << __FUNCTION__ << ":received print all event\n" ;
     }
+
+    if (!can_send_to_project_printer(PLATE_ALL_IDX))
+        return;
 
     PresetBundle& preset_bundle = *wxGetApp().preset_bundle;
     if (preset_bundle.use_bbl_network() || wxGetApp().app_config->get_bool("use_printer_agents")) {
@@ -21086,11 +21132,16 @@ void Plater::reslice_SLA_until_step(SLAPrintObjectStep step, const ModelObject &
 }
 void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
 {
-    // if physical_printer is selected, send gcode for this printer
-    // DynamicPrintConfig* physical_printer_config = wxGetApp().preset_bundle->physical_printers.get_selected_printer_config();
-    DynamicPrintConfig* physical_printer_config = &Slic3r::GUI::wxGetApp().preset_bundle->printers.get_edited_preset().config;
-    if (! physical_printer_config || p->model.objects.empty())
+    if (p->model.objects.empty())
         return;
+
+    // Orca: a plate with its own printer goes to that printer, not to the one in the sidebar.
+    const std::optional<PlateSendTarget> target = p->plate_send_target(plate_idx);
+    if (!target)
+        return;
+    // A copy, as the print host constructors take a mutable config.
+    DynamicPrintConfig  target_config           = target->printer->config;
+    DynamicPrintConfig* physical_printer_config = &target_config;
 
     PrintHostJob upload_job(physical_printer_config);
     if (upload_job.empty())
@@ -21120,6 +21171,12 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
         return;
     } catch (const std::exception& ex) {
         show_error(this, ex.what(), false);
+        return;
+    }
+    // Orca: the G-code must be the target's. It is not when the plate's presets could not be applied.
+    if (!target->project_machine &&
+        p->background_process.fff_print()->full_print_config().opt_string("printer_settings_id") != target->name) {
+        show_error(this, format_wxstr(_L("Nothing was sent. This plate is not sliced for \"%1%\". Slice it again."), target->name));
         return;
     }
     default_output_file = fs::path(Slic3r::fold_utf8_to_ascii(default_output_file.string()));
@@ -21245,6 +21302,7 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
                                                          storage_paths, storage_names, config->get_bool("open_device_tab_post_upload"));
         }
 
+        pDlg->set_printer(*target->printer);
         pDlg->init();
         if (pDlg->ShowModal() != wxID_OK) {
             return;
@@ -21252,7 +21310,8 @@ void Plater::send_gcode_legacy(int plate_idx, Export3mfProgressFn proFn)
 
         config->set_bool("open_device_tab_post_upload", pDlg->switch_to_device_tab());
         // PrintHostUpload upload_data;
-        upload_job.switch_to_device_tab    = pDlg->switch_to_device_tab();
+        // Orca: the Device tab shows the project's printer, so it is not opened for another one.
+        upload_job.switch_to_device_tab    = pDlg->switch_to_device_tab() && target->project_machine;
         upload_job.upload_data.upload_path = pDlg->filename();
         upload_job.upload_data.post_action = pDlg->post_action();
         upload_job.upload_data.group       = pDlg->group();

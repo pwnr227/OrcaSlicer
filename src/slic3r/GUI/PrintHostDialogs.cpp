@@ -493,6 +493,23 @@ PrintHostSendDialog::PrintHostSendDialog(const fs::path &path, PrintHostPostUplo
     txt_filename->OSXDisableAllSmartSubstitutions();
 #endif
 }
+
+const Preset &PrintHostSendDialog::target_printer() const
+{
+    return m_printer != nullptr ? *m_printer : wxGetApp().preset_bundle->printers.get_edited_preset();
+}
+
+void PrintHostSendDialog::set_printer(const Preset &printer)
+{
+    m_printer = &printer;
+    const auto    *host = printer.config.option<ConfigOptionString>("print_host");
+    const wxString text = host == nullptr || host->value.empty() ? from_u8(printer.name) : from_u8(printer.name + " (" + host->value + ")");
+    auto *label = new wxStaticText(this, wxID_ANY, format_wxstr(_L("Printer: %1%"), text));
+    label->SetFont(::Label::Head_14);
+    label->Wrap(CONTENT_WIDTH * wxGetApp().em_unit());
+    content_sizer->Add(label, 0, wxBOTTOM, VERT_SPACING);
+}
+
 void PrintHostSendDialog::init()
 {
     const auto& path = m_path;
@@ -813,7 +830,7 @@ void FlashforgePrintHostSendDialog::init()
                             sync_mapping_section_visibility();
                         }, &m_checkbox_ifs);
 
-    const std::string printer_model = wxGetApp().preset_bundle->printers.get_edited_preset().config.opt_string("printer_model");
+    const std::string printer_model = target_printer().config.opt_string("printer_model");
     if (printer_model == "Flashforge Creator 5" || printer_model == "Flashforge Creator 5 Pro") {
         add_option_checkbox(m_flashforge_options_sizer, _L("Flow calibration"), m_flow_calibration,
                             [this](bool checked) { m_flow_calibration = checked; });
@@ -1612,7 +1629,7 @@ ElegooPrintHostSendDialog::ElegooPrintHostSendDialog(const fs::path&            
 void ElegooPrintHostSendDialog::init() {
 
     auto preset_bundle = wxGetApp().preset_bundle;
-    auto model_id = preset_bundle->printers.get_edited_preset().get_printer_type(preset_bundle);
+    auto model_id = Preset(target_printer()).get_printer_type(preset_bundle); // a copy, as get_printer_type() is not const
 
     if (model_id != "Elegoo-CC" && model_id != "Elegoo-C") {
         PrintHostSendDialog::init();

@@ -135,6 +135,72 @@ std::string plate_preset_override_error(PlatePresetOverrideStatus status, const 
     return {};
 }
 
+bool is_same_machine(const Preset &a, const Preset &b)
+{
+    if (a.name == b.name)
+        return true;
+    auto text = [](const Preset &preset, const char *key) {
+        const auto *opt = preset.config.option<ConfigOptionString>(key);
+        return opt == nullptr ? std::string() : opt->value;
+    };
+    const auto *type_a = a.config.option<ConfigOptionEnum<PrintHostType>>("host_type");
+    const auto *type_b = b.config.option<ConfigOptionEnum<PrintHostType>>("host_type");
+    return type_a != nullptr && type_b != nullptr && type_a->value == type_b->value && !text(a, "print_host").empty() &&
+           text(a, "print_host") == text(b, "print_host") && text(a, "printhost_port") == text(b, "printhost_port") &&
+           // One address can serve several printers, each with its own key or serial number.
+           text(a, "printhost_apikey") == text(b, "printhost_apikey") &&
+           text(a, "flashforge_serial_number") == text(b, "flashforge_serial_number");
+}
+
+PlateSendTarget find_plate_send_target(const PresetBundle &bundle, const std::vector<PlatePresetOverride> &plates)
+{
+    const Preset   &project = bundle.printers.get_edited_preset();
+    PlateSendTarget target;
+    for (const PlatePresetOverride &plate : plates) {
+        const Preset *printer = plate.printer.empty() ? &project : find_plate_printer_preset(bundle, plate.printer);
+        if (printer == nullptr)
+            return { PlateSendStatus::PrinterNotFound, nullptr, plate.printer, false };
+        if (target.printer == nullptr)
+            target.printer = printer;
+        else if (!is_same_machine(*target.printer, *printer))
+            return { PlateSendStatus::DifferentPrinters, nullptr, printer->name, false };
+    }
+    if (target.printer == nullptr)
+        target.printer = &project;
+    target.name            = target.printer->name;
+    target.project_machine = is_same_machine(*target.printer, project);
+    if (target.project_machine)
+        return target;
+
+    const DynamicPrintConfig &config = target.printer->config;
+    const auto               *model  = config.option<ConfigOptionString>("printer_model");
+    const auto               *direct = config.option<ConfigOptionBool>("bbl_use_printhost");
+    const auto               *host   = config.option<ConfigOptionString>("print_host");
+    if (model != nullptr && is_bbl_printer_model(bundle, model->value) && (direct == nullptr || !direct->value))
+        return { PlateSendStatus::BambuNetwork, nullptr, target.name, false };
+    if (host == nullptr || host->value.empty())
+        return { PlateSendStatus::NoConnection, nullptr, target.name, false };
+    return target;
+}
+
+std::string plate_send_error(const PlateSendTarget &target)
+{
+    switch (target.status) {
+    case PlateSendStatus::PrinterNotFound:
+        return plate_preset_override_error(PlatePresetOverrideStatus::PrinterNotFound, { target.name, {} });
+    case PlateSendStatus::NoConnection:
+        // TRN %1% is the name of a printer preset assigned to a plate.
+        return format(_u8L("Nothing was sent. This plate is for \"%1%\", which has no address. Set it in that printer's connection settings."), target.name);
+    case PlateSendStatus::BambuNetwork:
+        // TRN %1% is the name of a printer preset assigned to a plate.
+        return format(_u8L("Nothing was sent. This plate is for \"%1%\". Select that printer in the sidebar to send to it."), target.name);
+    case PlateSendStatus::DifferentPrinters:
+        return _u8L("Nothing was sent. The plates are for different printers. Send them one at a time, or use \"Send plates...\" on the Farm tab.");
+    case PlateSendStatus::Ok: break;
+    }
+    return {};
+}
+
 bool is_bbl_printer_model(const PresetBundle &bundle, const std::string &printer_model)
 {
     if (printer_model.empty())

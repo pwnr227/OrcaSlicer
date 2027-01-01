@@ -2106,6 +2106,10 @@ bool MainFrame::can_send_gcode() const
 {
     if (m_plater && !m_plater->model().objects.empty())
     {
+        // Orca: a plate with its own printer does not need the project's connection. Sending reports what its printer lacks.
+        if (const PartPlate* plate = m_plater->get_partplate_list().get_curr_plate(); plate != nullptr && plate->has_printer_override())
+            return true;
+
         auto cfg = wxGetApp().preset_bundle->printers.get_edited_preset().config;
 
         const auto *print_host_opt = cfg.option<ConfigOptionString>("print_host");
