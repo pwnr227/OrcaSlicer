@@ -526,7 +526,7 @@ public:
     ModelInstance* get_instance(int obj_id, int instance_id);
     BoundingBoxf3 get_objects_bounding_box();
 
-    Vec3d get_origin() { return m_origin; }
+    Vec3d get_origin() const { return m_origin; }
     //Vec3d calculate_wipe_tower_size(const DynamicPrintConfig &config, const double w, const double wipe_volume, int plate_extruder_size = 0, bool use_global_objects = false) const;
     // plate_extruder_size: a floor on the filaments purged on the plate; its own are always
     //                      counted, so 0 sizes for exactly those.
