@@ -12,6 +12,7 @@
 #include "libslic3r/Arrange.hpp"
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/IMEXArrange.hpp"
+#include "libslic3r/PrintConfig.hpp"
 
 namespace Slic3r {
 
@@ -78,6 +79,28 @@ class ArrangeJob : public Job
     void prepare_belt_regions(int num_plates);
     void prepare_imex_zones();
 
+    // Plates with presets of their own (see PlatePresetOverride). Arranging every plate packs each of
+    // them separately, on its own printer's bed, and its parts stay on it: moved to another plate they
+    // would print on another machine. They are locked meanwhile, which keeps the other parts off them.
+    struct OwnPresetPlate
+    {
+        int                        plate_index;
+        DynamicPrintConfig         config;
+        arrangement::ArrangeParams params;
+        ArrangePolygons            items;
+        ArrangePolygons            fixed;
+        // `items` where they were, by itemid, for the ones that cannot be placed.
+        ArrangePolygons            in_place;
+        ImexArrangeInput           imex;
+    };
+    std::vector<OwnPresetPlate> m_own_preset_plates;
+    // The config of the single plate to arrange, when that one has presets of its own.
+    std::optional<DynamicPrintConfig> m_plate_config;
+
+    void lock_own_preset_plates(bool lock);
+    void prepare_own_preset_plates();
+    void process_own_preset_plate(OwnPresetPlate &plate);
+
     ArrangePolygon prepare_arrange_polygon(void *instance, const PartPlate *mapping_plate = nullptr);
 
 protected:
@@ -95,7 +118,10 @@ public:
     int status_range() const
     {
         // ensure finalize() is called after all operations in process() is finished.
-        return int(m_selected.size() + m_unprintable.size() + 1);
+        size_t count = m_selected.size() + m_unprintable.size() + 1;
+        for (const OwnPresetPlate &plate : m_own_preset_plates)
+            count += plate.items.size();
+        return int(count);
     }
 
     void finalize(bool canceled, std::exception_ptr &e) override;
@@ -118,6 +144,9 @@ double bed_stride_x(const Plater* plater);
 double bed_stride_y(const Plater* plater);
 
 arrangement::ArrangeParams init_arrange_params(Plater *p);
+
+// The full config a plate is arranged with: the project's, with the presets and the bed of the plate.
+DynamicPrintConfig get_plate_arrange_config(const PartPlate &plate);
 
 }} // namespace Slic3r::GUI
 

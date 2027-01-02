@@ -6,6 +6,7 @@
 #include "libslic3r/Arrange.hpp"
 #include "libslic3r/Point.hpp"
 #include <exception>
+#include <optional>
 
 namespace Slic3r { namespace GUI {
 
@@ -24,6 +25,9 @@ class FillBedJob : public Job
     ArrangePolygons m_locked;;
 
     Points m_bedpts;
+    // The plate's config when it has presets of its own.
+    std::optional<DynamicPrintConfig> m_plate_config;
+    const DynamicPrintConfig *bed_config() const;
 
     arrangement::ArrangeParams params;
 

@@ -4,6 +4,8 @@
 #include "libslic3r/SVG.hpp"
 #include "libslic3r/MTUtils.hpp"
 #include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/PlatePresetOverride.hpp"
+#include "libslic3r/Utils.hpp"
 #include "libslic3r/ModelArrange.hpp"
 #include "libslic3r/IMEXArrange.hpp"
 #include "libslic3r/ClipperUtils.hpp"
@@ -103,6 +105,49 @@ static void set_arrange_polygon_bed_exclusion_extruders_for_all_plates(ArrangePo
         extruder_ids.insert(mapped.bed_exclusion_extruder_ids.begin(), mapped.bed_exclusion_extruder_ids.end());
     }
     polygon.bed_exclusion_extruder_ids.assign(extruder_ids.begin(), extruder_ids.end());
+}
+
+// The parameters that depend on the printer. params.object_skirt_offset has to be set already.
+static void set_printer_arrange_params(arrangement::ArrangeParams &params, const PrintConfig &print_config)
+{
+    params.clearance_height_to_rod = print_config.extruder_clearance_height_to_rod.value;
+    params.clearance_height_to_lid = print_config.extruder_clearance_height_to_lid.value;
+    params.clearance_dist_to_rod   = print_config.extruder_clearance_dist_to_rod.value;
+    params.clearance_radius        = print_config.extruder_clearance_radius.value + params.object_skirt_offset * 2;
+    params.printable_height        = print_config.printable_height.value;
+    params.nozzle_height           = print_config.nozzle_height.value;
+    params.align_center            = print_config.best_object_pos.value;
+    params.is_belt                 = print_config.belt_printer.value;
+    if (params.is_belt) {
+        // Parts print in belt order: the belt runs across the gantry's tilt axis, a
+        // rotation about X prints toward +Y and one about Y toward -X (see
+        // BeltTransform), a negative angle flips that, and a tilted layer reaches
+        // cot(angle) * height past a part's far edge.
+        const BeltRotationAxis axis   = print_config.belt_slice_rotation.value;
+        const double           angle  = print_config.belt_slice_rotation_angle.value;
+        const bool             tilted = (axis == BeltRotationAxis::X || axis == BeltRotationAxis::Y) && std::abs(angle) > EPSILON;
+        params.belt_axis       = axis == BeltRotationAxis::Y ? 0 : 1;
+        params.belt_reversed   = tilted && ((axis == BeltRotationAxis::Y) != (angle < 0.));
+        params.belt_tilt_slope = tilted ? float(1. / std::tan(Geometry::deg2rad(std::clamp(std::abs(angle), 5., 90.)))) : 0.f;
+    }
+}
+
+static PrintConfig to_print_config(const DynamicPrintConfig &config)
+{
+    PrintConfig print_config;
+    print_config.apply(config, true);
+    return print_config;
+}
+
+DynamicPrintConfig get_plate_arrange_config(const PartPlate &plate)
+{
+    const PresetBundle &bundle = *wxGetApp().preset_bundle;
+    DynamicPrintConfig  config = bundle.full_config();
+    if (!plate.preset_override().empty())
+        apply_plate_preset_override(bundle, plate.preset_override(), config, &plate.process_edits());
+    if (const std::optional<PlateBed> &bed = plate.override_bed())
+        config.set_key_value("printable_area", new ConfigOptionPoints(bed->shape));
+    return config;
 }
 
 // Cache the wti info
@@ -289,6 +334,7 @@ void ArrangeJob::clear_input()
     m_locked.clear();
     m_unarranged.clear();
     m_uncompatible_plates.clear();
+    m_own_preset_plates.clear();
     m_selected.reserve(count + 1 /* for optional wti */);
     m_unselected.reserve(count + 1 /* for optional wti */);
     m_unprintable.reserve(cunprint /* for optional wti */);
@@ -299,7 +345,7 @@ void ArrangeJob::clear_input()
 ArrangePolygon ArrangeJob::prepare_arrange_polygon(void *model_instance, const PartPlate *mapping_plate)
 {
     ModelInstance* instance = (ModelInstance*)model_instance;
-    const Slic3r::DynamicPrintConfig& config = wxGetApp().preset_bundle->full_config();
+    const Slic3r::DynamicPrintConfig config = mapping_plate != nullptr && m_plate_config ? *m_plate_config : wxGetApp().preset_bundle->full_config();
     ArrangePolygon polygon = get_instance_arrange_poly(instance, config);
     if (mapping_plate != nullptr)
         set_arrange_polygon_bed_exclusion_extruders(polygon, *instance->get_object(), *mapping_plate, config);
@@ -392,7 +438,19 @@ void ArrangeJob::prepare_selected() {
 void ArrangeJob::prepare_all() {
     clear_input();
 
-    PartPlateList& plate_list = m_plater->get_partplate_list();    
+    PartPlateList& plate_list = m_plater->get_partplate_list();
+    for (int i = 0; i < plate_list.get_plate_count(); ++i)
+        if (const PartPlate *plate = plate_list.get_plate(i); !plate->is_locked() && !plate->preset_override().empty()) {
+            OwnPresetPlate own;
+            own.plate_index = i;
+            own.config      = get_plate_arrange_config(*plate);
+            m_own_preset_plates.emplace_back(std::move(own));
+        }
+    if (!m_own_preset_plates.empty()) {
+        lock_own_preset_plates(true);
+        // The selected plate's print, which params come from, may be for another printer.
+        set_printer_arrange_params(params, to_print_config(wxGetApp().preset_bundle->full_config()));
+    }
     for (size_t i = 0; i < plate_list.get_plate_count(); i++) {
         PartPlate* plate = plate_list.get_plate(i);
         bool same_as_global_print_seq = true;
@@ -428,6 +486,16 @@ void ArrangeJob::prepare_all() {
                 ap.itemid = cont.size();
                 cont.emplace_back(std::move(ap));
             }
+            else if (auto own = std::find_if(m_own_preset_plates.begin(), m_own_preset_plates.end(),
+                                             [&ap](const OwnPresetPlate &plate) { return plate.plate_index == ap.bed_idx; });
+                     own != m_own_preset_plates.end() && mi->printable)
+            {
+                ArrangePolygon item = get_instance_arrange_poly(mi, own->config);
+                set_arrange_polygon_bed_exclusion_extruders(item, *mo, *plate_list.get_plate(own->plate_index), own->config);
+                item.itemid = ap.itemid = own->items.size();
+                own->items.emplace_back(std::move(item));
+                own->in_place.emplace_back(std::move(ap));
+            }
             else
             {
                 //skip this object due to be locked in plate
@@ -442,7 +510,9 @@ void ArrangeJob::prepare_all() {
 
     // If the selection was empty arrange everything
     //if (m_selected.empty()) m_selected.swap(m_unselected);
-    if (m_selected.empty()) {
+    const bool arranges_own_preset_plate = std::any_of(m_own_preset_plates.begin(), m_own_preset_plates.end(),
+                                                       [](const OwnPresetPlate &plate) { return !plate.items.empty(); });
+    if (m_selected.empty() && !arranges_own_preset_plate) {
         if (!selected_is_locked) {
             m_plater->get_notification_manager()->push_notification(NotificationType::BBLPlateInfo,
                 NotificationManager::NotificationLevel::WarningNotificationLevel, into_u8(_L("No arrangeable objects are selected.")));
@@ -461,6 +531,44 @@ void ArrangeJob::prepare_all() {
     // add the virtual object into unselect list if has
     plate_list.preprocess_exclude_areas(m_unselected, wxGetApp().preset_bundle->full_config(), enable_wrapping, MAX_NUM_PLATES);
     prepare_belt_regions(MAX_NUM_PLATES);
+    prepare_own_preset_plates();
+}
+
+void ArrangeJob::lock_own_preset_plates(bool lock)
+{
+    PartPlateList &plate_list = m_plater->get_partplate_list();
+    for (const OwnPresetPlate &own : m_own_preset_plates)
+        if (PartPlate *plate = plate_list.get_plate(own.plate_index))
+            plate->lock(lock);
+}
+
+void ArrangeJob::prepare_own_preset_plates()
+{
+    PartPlateList &plate_list = m_plater->get_partplate_list();
+    for (OwnPresetPlate &own : m_own_preset_plates) {
+        if (own.items.empty())
+            continue;
+        PartPlate        *plate        = plate_list.get_plate(own.plate_index);
+        const PrintConfig print_config = to_print_config(own.config);
+
+        own.params = params;
+        set_printer_arrange_params(own.params, print_config);
+        bool same_as_global_print_seq = true;
+        own.params.is_seq_print = plate->get_real_print_seq(&same_as_global_print_seq) == PrintSequence::ByObject;
+        // As in init_arrange_params(): the distance setting is for the project's print sequence.
+        if (!same_as_global_print_seq)
+            own.params.min_obj_distance = 0;
+        const arrangement::ArrangeParams defaults;
+        own.params.bed_shrink_x    = own.params.is_seq_print ? BED_SHRINK_SEQ_PRINT : defaults.bed_shrink_x;
+        own.params.bed_shrink_y    = own.params.is_seq_print ? BED_SHRINK_SEQ_PRINT : defaults.bed_shrink_y;
+        own.params.compacted_tower = !own.params.is_seq_print && wipe_tower_sparse_layers_skipped(print_config);
+
+        if (auto wti = get_wipe_tower(*m_plater, own.plate_index))
+            own.fixed.emplace_back(get_wipetower_arrange_poly(&wti, own.params, own.items));
+        const bool enable_wrapping = !plate->override_bed() && own.config.opt_bool("enable_wrapping_detection");
+        plate_list.preprocess_exclude_areas(own.fixed, own.config, enable_wrapping, 1, 0.f, plate);
+        plate_list.preprocess_exclude_areas(own.params.excluded_regions, own.config, enable_wrapping, 1, scale_(1), plate);
+    }
 }
 
 arrangement::ArrangePolygon estimate_wipe_tower_info(int plate_index, std::set<int>& extruder_ids)
@@ -645,7 +753,8 @@ void ArrangeJob::prepare_partplate() {
 
     // add the virtual object into unselect list if has
     plate_list.preprocess_exclude_areas(
-        m_unselected, wxGetApp().preset_bundle->full_config(), enable_wrapping, current_plate_index + 1);
+        m_unselected, m_plate_config ? *m_plate_config : wxGetApp().preset_bundle->full_config(),
+        enable_wrapping && !plate->override_bed(), current_plate_index + 1, 0.f, plate);
     prepare_belt_regions(current_plate_index + 1);
 }
 
@@ -657,6 +766,20 @@ void ArrangeJob::prepare_imex_zones()
 {
     m_imex = {};
     PartPlateList& plate_list = m_plater->get_partplate_list();
+    auto plate_zones = [](PartPlate* plate) {
+        std::optional<ImexArrangeZones> zones;
+        if (const std::optional<BoundingBoxf> pz = plate ? plate->imex_primary_zone() : std::nullopt) {
+            const Vec2d o = plate->get_origin().head<2>();
+            zones = ImexArrangeZones{BoundingBoxf(Vec2d(pz->min - o), Vec2d(pz->max - o)), {}};
+            for (const BoundingBoxf3& strip : plate->imex_collision_zones())
+                zones->collision_zones.emplace_back(Vec2d(strip.min.head<2>() - o), Vec2d(strip.max.head<2>() - o));
+        }
+        return zones;
+    };
+    for (OwnPresetPlate& own : m_own_preset_plates) {
+        own.imex.beds.push_back(plate_zones(plate_list.get_plate(own.plate_index)));
+        own.imex.read_config(own.config);
+    }
     std::vector<PartPlate*> plates;
     if (only_on_partplate)
         plates.push_back(plate_list.get_curr_plate());
@@ -665,16 +788,8 @@ void ArrangeJob::prepare_imex_zones()
             if (!plate_list.get_plate(i)->is_locked())
                 plates.push_back(plate_list.get_plate(i));
 
-    for (PartPlate* plate : plates) {
-        std::optional<ImexArrangeZones> zones;
-        if (const std::optional<BoundingBoxf> pz = plate ? plate->imex_primary_zone() : std::nullopt) {
-            const Vec2d o = plate->get_origin().head<2>();
-            zones = ImexArrangeZones{BoundingBoxf(Vec2d(pz->min - o), Vec2d(pz->max - o)), {}};
-            for (const BoundingBoxf3& strip : plate->imex_collision_zones())
-                zones->collision_zones.emplace_back(Vec2d(strip.min.head<2>() - o), Vec2d(strip.max.head<2>() - o));
-        }
-        m_imex.beds.push_back(std::move(zones));
-    }
+    for (PartPlate* plate : plates)
+        m_imex.beds.push_back(plate_zones(plate));
     m_imex.adds_plates = !only_on_partplate;
     m_imex.read_config(wxGetApp().preset_bundle->full_config());
 }
@@ -704,6 +819,10 @@ void ArrangeJob::prepare()
     }
     else if (state == Job::JobPrepareState::PREPARE_STATE_MENU) {
         only_on_partplate = true;   // only arrange items on current plate
+        if (const PartPlate* plate = m_plater->get_partplate_list().get_curr_plate(); !plate->preset_override().empty()) {
+            m_plate_config = get_plate_arrange_config(*plate);
+            set_printer_arrange_params(params, to_print_config(*m_plate_config));
+        }
         prepare_partplate();
     }
 
@@ -784,16 +903,11 @@ void ArrangeJob::process(Ctl &ctl)
     if (is_bbl && params.avoid_extrusion_cali_region && global_config.opt_bool("scan_first_layer"))
         partplate_list.preprocess_nonprefered_areas(m_unselected, MAX_NUM_PLATES);
 
-    update_arrange_items(m_selected, m_unselected, m_plater->config(), params);
-
-    Points      bedpts = get_shrink_bedpts(m_plater->config(),params);
     // Orca: a plate with its own printer is arranged on that printer's bed.
-    if (only_on_partplate)
-        if (const std::optional<PlateBed>& plate_bed = partplate_list.get_curr_plate()->override_bed()) {
-            DynamicPrintConfig plate_bed_config;
-            plate_bed_config.set_key_value("printable_area", new ConfigOptionPoints(plate_bed->shape));
-            bedpts = get_shrink_bedpts(&plate_bed_config, params);
-        }
+    const DynamicPrintConfig* bed_config = m_plate_config ? &*m_plate_config : m_plater->config();
+    update_arrange_items(m_selected, m_unselected, bed_config, params);
+
+    Points      bedpts = get_shrink_bedpts(bed_config, params);
 
     // Keep the parts on IDEX/IQEX plates in their primary zones; see ImexArranger.
     const ImexArranger imex(m_imex, params, bedpts);
@@ -801,7 +915,12 @@ void ArrangeJob::process(Ctl &ctl)
     imex.add_keep_outs(m_unselected);
 
     bool   enable_wrapping = global_config.option<ConfigOptionBool>("enable_wrapping_detection")->value;
-    partplate_list.preprocess_exclude_areas(params.excluded_regions, global_config, enable_wrapping, 1, scale_(1));
+    if (only_on_partplate) {
+        const PartPlate* plate = partplate_list.get_curr_plate();
+        partplate_list.preprocess_exclude_areas(params.excluded_regions, m_plate_config ? *m_plate_config : global_config,
+                                                enable_wrapping && !plate->override_bed(), 1, scale_(1), plate);
+    } else
+        partplate_list.preprocess_exclude_areas(params.excluded_regions, global_config, enable_wrapping, 1, scale_(1));
 
     BOOST_LOG_TRIVIAL(debug) << "arrange bedpts:" << bedpts[0].transpose() << ", " << bedpts[1].transpose() << ", " << bedpts[2].transpose() << ", " << bedpts[3].transpose();
 
@@ -845,6 +964,15 @@ void ArrangeJob::process(Ctl &ctl)
 
     // put unpackable items to m_unprintable so they goes outside
     bool we_have_unpackable_items = false;
+    for (OwnPresetPlate &own : m_own_preset_plates) {
+        if (own.items.empty() || ctl.was_canceled())
+            continue;
+        own.params.stopcondition = params.stopcondition;
+        own.params.progressind   = params.progressind;
+        process_own_preset_plate(own);
+        for (const ArrangePolygon &item : own.items)
+            we_have_unpackable_items |= !item.is_arranged();
+    }
     for (auto item : m_selected) {
         if (item.bed_idx < 0) {
             //BBS: already processed in m_selected
@@ -857,6 +985,36 @@ void ArrangeJob::process(Ctl &ctl)
     ctl.update_status(100,
         ctl.was_canceled() ? _u8L("Arranging canceled.") :
         we_have_unpackable_items ? _u8L("Arranging complete, but some items were not able to be arranged. Reduce spacing and try again.") : _u8L("Arranging done."));
+}
+
+void ArrangeJob::process_own_preset_plate(OwnPresetPlate &own)
+{
+    // Parts that are too tall, or empty, stay where they are.
+    ArrangePolygons items, left_out;
+    for (ArrangePolygon &item : own.items)
+        (item.poly.area() < 0.001 || item.height > own.params.printable_height ? left_out : items).emplace_back(std::move(item));
+
+    if (!items.empty()) {
+        update_arrange_items(items, own.fixed, &own.config, own.params);
+        Points             bed = get_shrink_bedpts(&own.config, own.params);
+        const ImexArranger imex(own.imex, own.params, bed);
+        bed = imex.bed_shape();
+        imex.add_keep_outs(own.fixed);
+        const ArrangePolygons before = imex.active() ? items : ArrangePolygons();
+        arrangement::arrange(items, own.fixed, bed, own.params);
+        if (!own.params.stopcondition())
+            imex.finish(items, before, own.fixed, own.params);
+    }
+
+    // Parts that did not fit would go to a further bed, which for this printer does not exist.
+    for (ArrangePolygon &item : items)
+        if (item.bed_idx != 0)
+            item.bed_idx = arrangement::UNARRANGED;
+    for (ArrangePolygon &item : left_out) {
+        item.bed_idx = arrangement::UNARRANGED;
+        items.emplace_back(std::move(item));
+    }
+    own.items = std::move(items);
 }
 
 ArrangeJob::ArrangeJob() : m_plater{wxGetApp().plater()} { }
@@ -872,6 +1030,14 @@ static std::string concat_strings(const std::set<std::string> &strings,
 }
 
 void ArrangeJob::finalize(bool canceled, std::exception_ptr &eptr) {
+    // However this ends, no plate stays locked that prepare_all() locked.
+    ScopeGuard unlock_plates([this]() {
+        lock_own_preset_plates(false);
+        for (int i : m_uncompatible_plates)
+            if (PartPlate *plate = m_plater->get_partplate_list().get_plate(i))
+                plate->lock(false);
+    });
+
     try {
         if (eptr)
             std::rethrow_exception(eptr);
@@ -889,8 +1055,16 @@ void ArrangeJob::finalize(bool canceled, std::exception_ptr &eptr) {
     // Nothing could be placed: leave the plates and the instances exactly as they were.
     // Rebuilding the plates would only re-home the instances by their bounds, which moves
     // a too large item to whichever plate it happens to reach over.
-    const bool nothing_arranged = !m_selected.empty() &&
-        std::all_of(m_selected.begin(), m_selected.end(), [](const ArrangePolygon &ap) { return !ap.is_arranged(); });
+    auto none_arranged = [](const ArrangePolygons &items) {
+        return std::none_of(items.begin(), items.end(), [](const ArrangePolygon &ap) { return ap.is_arranged(); });
+    };
+    bool has_items        = !m_selected.empty();
+    bool nothing_arranged = none_arranged(m_selected);
+    for (const OwnPresetPlate &own : m_own_preset_plates) {
+        has_items |= !own.items.empty();
+        nothing_arranged &= none_arranged(own.items);
+    }
+    nothing_arranged &= has_items;
     if (nothing_arranged) {
         m_plater->get_notification_manager()->close_notification_of_type(NotificationType::ArrangeOngoing);
         m_plater->m_arrange_running.store(false);
@@ -906,8 +1080,12 @@ void ArrangeJob::finalize(bool canceled, std::exception_ptr &eptr) {
     if (only_on_partplate) {
         plate_list.clear(false, false, true, current_plate_index);
     }
-    else
+    else {
+        // Unlocked for this, as their parts move too, and locked while the other parts are given plates.
+        lock_own_preset_plates(false);
         plate_list.clear(false, false, true, -1);
+        lock_own_preset_plates(true);
+    }
     //BBS: adjust the bed_index, create new plates, get the max bed_index
     for (ArrangePolygon& ap : m_selected) {
         //if (ap.bed_idx < 0) continue;  // bed_idx<0 means unarrangable
@@ -943,6 +1121,14 @@ void ArrangeJob::finalize(bool canceled, std::exception_ptr &eptr) {
 
         ap.apply();
     }
+
+    for (OwnPresetPlate &own : m_own_preset_plates)
+        for (ArrangePolygon &item : own.items) {
+            ArrangePolygon &ap = item.is_arranged() ? item : own.in_place[item.itemid];
+            ap.bed_idx         = own.plate_index;
+            plate_list.postprocess_arrange_polygon(ap, true);
+            ap.apply();
+        }
 
     // Apply the arrange result to all selected objects
     for (ArrangePolygon& ap : m_selected) {
@@ -998,6 +1184,7 @@ void ArrangeJob::finalize(bool canceled, std::exception_ptr &eptr) {
 
     //BBS: reload all objects due to arrange. Plates are never recycled here: arranging
     // must not remove a plate the user created, even when the arrange left it empty.
+    lock_own_preset_plates(false);
     if (only_on_partplate) {
         plate_list.rebuild_plates_after_arrangement(false, true, current_plate_index);
     }
@@ -1031,11 +1218,16 @@ get_wipe_tower_arrangepoly(const Plater &plater, arrangement::ArrangeParams &par
 
 //BBS: add sudoku-style stride
 double bed_stride_x(const Plater* plater) {
+    // With beds of several sizes the plates are spaced for the largest.
+    if (PartPlateList &plate_list = wxGetApp().plater()->get_partplate_list(); plate_list.has_plate_printer_overrides())
+        return scaled<double>(plate_list.plate_stride_x());
     double bedwidth = plater->build_volume().bounding_box().size().x();
     return (1. + LOGICAL_BED_GAP) * bedwidth;
 }
 
 double bed_stride_y(const Plater* plater) {
+    if (PartPlateList &plate_list = wxGetApp().plater()->get_partplate_list(); plate_list.has_plate_printer_overrides())
+        return scaled<double>(plate_list.plate_stride_y());
     double beddepth = plater->build_volume().bounding_box().size().y();
     return (1. + LOGICAL_BED_GAP) * beddepth;
 }
@@ -1050,33 +1242,14 @@ arrangement::ArrangeParams init_arrange_params(Plater *p)
 
     auto [object_skirt_offset, object_skirt_witdh] = print.object_skirt_offset();
 
-    params.clearance_height_to_rod             = print_config.extruder_clearance_height_to_rod.value;
-    params.clearance_height_to_lid             = print_config.extruder_clearance_height_to_lid.value;
-    params.clearance_dist_to_rod               = print_config.extruder_clearance_dist_to_rod.value;
-    params.clearance_radius                    = print_config.extruder_clearance_radius.value + object_skirt_offset * 2;
     params.object_skirt_offset                 = object_skirt_offset;
-    params.printable_height                    = print_config.printable_height.value;
     params.allow_rotations                     = settings.enable_rotation;
-    params.nozzle_height                       = print_config.nozzle_height.value;
-    params.align_center                        = print_config.best_object_pos.value;
     params.allow_multi_materials_on_same_plate = settings.allow_multi_materials_on_same_plate;
     params.avoid_extrusion_cali_region         = settings.avoid_extrusion_cali_region;
     params.is_seq_print                        = settings.is_seq_print;
     params.min_obj_distance                    = scaled(settings.distance);
     params.align_to_y_axis                     = settings.align_to_y_axis;
-    if (print_config.belt_printer.value) {
-        // Parts print in belt order: the belt runs across the gantry's tilt axis, a
-        // rotation about X prints toward +Y and one about Y toward -X (see
-        // BeltTransform), a negative angle flips that, and a tilted layer reaches
-        // cot(angle) * height past a part's far edge.
-        const BeltRotationAxis axis   = print_config.belt_slice_rotation.value;
-        const double           angle  = print_config.belt_slice_rotation_angle.value;
-        const bool             tilted = (axis == BeltRotationAxis::X || axis == BeltRotationAxis::Y) && std::abs(angle) > EPSILON;
-        params.is_belt         = true;
-        params.belt_axis       = axis == BeltRotationAxis::Y ? 0 : 1;
-        params.belt_reversed   = tilted && ((axis == BeltRotationAxis::Y) != (angle < 0.));
-        params.belt_tilt_slope = tilted ? float(1. / std::tan(Geometry::deg2rad(std::clamp(std::abs(angle), 5., 90.)))) : 0.f;
-    }
+    set_printer_arrange_params(params, print_config);
 
     int state = p->get_prepare_state();
     if (state == Job::JobPrepareState::PREPARE_STATE_MENU) {

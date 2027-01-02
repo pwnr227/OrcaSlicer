@@ -1121,7 +1121,8 @@ public:
     bool preprocess_arrange_polygon(int obj_index, int instance_index, arrangement::ArrangePolygon& arrange_polygon, bool selected);
     bool preprocess_arrange_polygon_other_locked(int obj_index, int instance_index, arrangement::ArrangePolygon& arrange_polygon, bool selected);
     bool preprocess_exclude_areas(arrangement::ArrangePolygons &unselected, const DynamicPrintConfig &config,
-                                  bool enable_wrapping_detect, int num_plates = 16, float inflation = 0);
+                                  bool enable_wrapping_detect, int num_plates = 16, float inflation = 0,
+                                  const PartPlate *bed_plate = nullptr); // the plate whose bed is used, null for the project's bed
     bool preprocess_nonprefered_areas(arrangement::ArrangePolygons& regions, int num_plates = 1, float inflation=0);
 
     void postprocess_bed_index_for_selected(arrangement::ArrangePolygon& arrange_polygon);

@@ -69,7 +69,10 @@ void FillBedJob::prepare()
     ModelObject *model_object = m_plater->model().objects[m_object_idx];
     if (model_object->instances.empty()) return;
 
-    const Slic3r::DynamicPrintConfig& global_config = wxGetApp().preset_bundle->full_config();
+    m_plate_config.reset();
+    if (!plate->preset_override().empty())
+        m_plate_config = get_plate_arrange_config(*plate);
+    const Slic3r::DynamicPrintConfig global_config = m_plate_config ? *m_plate_config : wxGetApp().preset_bundle->full_config();
     m_selected.reserve(model_object->instances.size());
     for (size_t oidx = 0; oidx < model.objects.size(); ++oidx)
     {
@@ -144,13 +147,13 @@ void FillBedJob::prepare()
 
     if (m_selected.empty()) return;
 
-    bool enable_wrapping = global_config.option<ConfigOptionBool>("enable_wrapping_detection")->value;
+    bool enable_wrapping = global_config.option<ConfigOptionBool>("enable_wrapping_detection")->value && !plate->override_bed();
     //add the virtual object into unselect list if has
     double scaled_exclusion_gap = scale_(1);
-    plate_list.preprocess_exclude_areas(params.excluded_regions, global_config, enable_wrapping, 1, scaled_exclusion_gap);
-    plate_list.preprocess_exclude_areas(m_unselected, global_config, enable_wrapping);
+    plate_list.preprocess_exclude_areas(params.excluded_regions, global_config, enable_wrapping, 1, scaled_exclusion_gap, plate);
+    plate_list.preprocess_exclude_areas(m_unselected, global_config, enable_wrapping, 16, 0.f, plate);
 
-    m_bedpts = get_bed_shape(*m_plater->config());
+    m_bedpts = get_bed_shape(*bed_config());
 
     auto &objects = m_plater->model().objects;
     /*BoundingBox bedbb = get_extents(m_bedpts);
@@ -231,6 +234,8 @@ void FillBedJob::prepare()
             p.translation(X) -= p.bed_idx * stride;*/
 }
 
+const DynamicPrintConfig *FillBedJob::bed_config() const { return m_plate_config ? &*m_plate_config : m_plater->config(); }
+
 void FillBedJob::process(Ctl &ctl)
 {
     auto statustxt = _u8L("Filling");
@@ -239,7 +244,7 @@ void FillBedJob::process(Ctl &ctl)
 
     if (m_object_idx == -1 || m_selected.empty()) return;
 
-    update_arrange_params(params, m_plater->config(), m_selected);
+    update_arrange_params(params, bed_config(), m_selected);
 
     auto &partplate_list               = m_plater->get_partplate_list();
     auto &print                        = wxGetApp().plater()->get_partplate_list().get_current_fff_print();
@@ -249,10 +254,10 @@ void FillBedJob::process(Ctl &ctl)
     if (is_bbl && params.avoid_extrusion_cali_region && global_config.opt_bool("scan_first_layer"))
         partplate_list.preprocess_nonprefered_areas(m_unselected, MAX_NUM_PLATES);
 
-    update_selected_items_inflation(m_selected, m_plater->config(), params);
-    update_unselected_items_inflation(m_unselected, m_plater->config(), params);
+    update_selected_items_inflation(m_selected, bed_config(), params);
+    update_unselected_items_inflation(m_unselected, bed_config(), params);
     // After the inflation, which may give back part of the bed margin.
-    m_bedpts = get_shrink_bedpts(m_plater->config(), params);
+    m_bedpts = get_shrink_bedpts(bed_config(), params);
 
     bool do_stop = false;
     params.stopcondition = [&ctl, &do_stop]() {

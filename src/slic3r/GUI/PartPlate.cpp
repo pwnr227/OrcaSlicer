@@ -7936,7 +7936,7 @@ bool PartPlateList::preprocess_arrange_polygon_other_locked(int obj_index, int i
 }
 
 bool PartPlateList::preprocess_exclude_areas(arrangement::ArrangePolygons &unselected, const DynamicPrintConfig &config,
-                                             bool enable_wrapping_detect, int num_plates, float inflation)
+                                             bool enable_wrapping_detect, int num_plates, float inflation, const PartPlate *bed_plate)
 {
 	bool added = false;
 
@@ -8008,17 +8008,25 @@ bool PartPlateList::preprocess_exclude_areas(arrangement::ArrangePolygons &unsel
 
     // Keep Orca's established legacy-area arrange obstacle alongside any
     // explicit collision-volume blockers. The two settings are additive.
-    if (!m_exclude_areas.empty()) {
+    // Orca: any plate on the project's bed has the project's areas.
+    const PartPlate *plate = bed_plate;
+    if (plate == nullptr) {
+        const auto it = std::find_if(m_plate_list.begin(), m_plate_list.end(), [](const PartPlate *p) { return !p->override_bed(); });
+        plate = it != m_plate_list.end() ? *it : nullptr;
+    }
+    if (plate != nullptr && !plate->m_exclude_bounding_box.empty()) {
 		//has exclude areas
-		PartPlate *plate = m_plate_list[0];
+		const Vec3d origin = plate->get_origin();
 
 		for (int index = 0; index < plate->m_exclude_bounding_box.size(); index ++)
 		{
+			BoundingBoxf3 box = plate->m_exclude_bounding_box[index];
+			box.translate(-origin);
 			Polygon ap({
-				{scaled(plate->m_exclude_bounding_box[index].min.x()), scaled(plate->m_exclude_bounding_box[index].min.y())},
-				{scaled(plate->m_exclude_bounding_box[index].max.x()), scaled(plate->m_exclude_bounding_box[index].min.y())},
-				{scaled(plate->m_exclude_bounding_box[index].max.x()), scaled(plate->m_exclude_bounding_box[index].max.y())},
-				{scaled(plate->m_exclude_bounding_box[index].min.x()), scaled(plate->m_exclude_bounding_box[index].max.y())}
+				{scaled(box.min.x()), scaled(box.min.y())},
+				{scaled(box.max.x()), scaled(box.min.y())},
+				{scaled(box.max.x()), scaled(box.max.y())},
+				{scaled(box.min.x()), scaled(box.max.y())}
 				});
 
 			for (int j = 0; j < num_plates; j++)

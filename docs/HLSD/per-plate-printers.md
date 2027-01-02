@@ -113,12 +113,18 @@ when it is first drawn.
 (from `set_shapes()`), after a project is loaded and after undo/redo. In the last two the
 objects are already where the saved layout put them, so the plates are moved without them.
 
+## Arranging
+
+"Arrange all" moves objects between plates to fill as few as it can. A plate with presets of its
+own is left out of that: its objects stay on it, as on another plate they would print on another
+machine, and it takes none from the others. `ArrangeJob` arranges each such plate separately, with
+its own bed, excluded areas and printer settings, and leaves an object that does not fit where it
+was. Arranging one plate and "Fill bed" use the plate's own bed in the same way.
+
 ## Limitations
 
 - Bambu's bed type textures belong to the project's printer, and are not drawn on a plate with its
   own printer.
-- "Arrange all" lays out objects on the project's bed for every plate; arrange a plate with its
-  own printer from its plate toolbar.
 - The Device tab, AMS mapping and the dialogs that send through a printer agent or the Bambu
   network use the project's printer. They refuse a plate that is for another machine.
 - The command line ignores per-plate presets and slices every plate with the project's presets.
